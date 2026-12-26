@@ -1,0 +1,15 @@
+:root {
+  color-scheme: dark;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ink: #f8fcff;
+  --muted: #d1dfe9;
+  --accent: #acfcff;
+  --surface-bg: #081725;
+  --dialog-bg: #102335ee;
+  --option-bg: #112739;
+  --radius: 24px;
+  --edge: 1px solid rgb(226 248 255 / 32%);
+  --shine: inset 0 1px 1px #fff8, inset 1px 0 3px #fff3,
+    inset -1px -1px 2px #ddfaff38, 0 10px 32px #0003;
+}

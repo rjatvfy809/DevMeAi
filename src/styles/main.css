@@ -1,0 +1,336 @@
+@import './fonts.css';
+@import './tokens.css';
+@import './glass.css';
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+.snap-section {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding-block: 24px;
+}
+
+.snap-section.hero {
+  justify-content: center;
+}
+
+.snap-item {
+  scroll-margin-top: 24px;
+}
+
+body {
+  isolation: isolate;
+  margin: 0;
+  background: var(--surface-bg);
+  color: var(--ink);
+  font: 16px / 1.5 var(--font-sans);
+  color-scheme: dark;
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+}
+
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background:
+    linear-gradient(#04101e62, #04101e38 55%, #02101c77),
+    url(/coast.webp) center / cover;
+}
+
+header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  background: #07152142;
+  backdrop-filter: blur(16px);
+  border-bottom: var(--edge);
+}
+
+nav,
+main {
+  width: min(940px, 90%);
+  margin: auto;
+}
+
+nav,
+.row,
+.tools,
+form,
+button,
+strong,
+nav span,
+article b {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tools {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+nav {
+  height: 74px;
+  justify-content: space-between;
+}
+
+nav img {
+  margin-right: auto;
+}
+
+nav span {
+  padding: 7px 13px;
+}
+
+strong {
+  font-size: 20px;
+  letter-spacing: -0.6px;
+}
+
+strong svg,
+nav svg,
+article svg,
+.icon {
+  color: var(--accent);
+  flex: none;
+}
+
+nav span,
+small,
+p {
+  color: var(--muted);
+}
+
+nav span,
+small {
+  font-size: 14px;
+}
+
+.hero {
+  text-align: center;
+  padding: 88px 0;
+}
+
+h1 {
+  font-size: clamp(36px, 8vw, 94px);
+  line-height: 1.12;
+  letter-spacing: -0.055em;
+  margin: 0;
+}
+
+h1 span {
+  color: transparent;
+  background: linear-gradient(170deg, #fff 15%, #bcf6ff 57%, #7ac4ec);
+  background-clip: text;
+  text-shadow: none;
+  filter: drop-shadow(0 4px 12px #01132388);
+}
+
+p {
+  margin: 6px 0 0;
+}
+
+.hero p {
+  font-size: clamp(16px, 2vw, 20px);
+  color: #f0faff;
+  margin-top: 16px;
+}
+
+.panel,
+article {
+  padding: 28px;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  gap: 16px;
+}
+
+.icon {
+  padding: 12px;
+  display: grid;
+  border-radius: 14px;
+}
+
+.meta {
+  flex: 1;
+  min-width: 0;
+}
+
+small {
+  display: block;
+  margin-top: 4px;
+}
+
+form {
+  margin-top: 24px;
+  padding: 9px 10px 9px 20px;
+  color: var(--muted);
+}
+
+h2 {
+  margin: 42px 0 18px;
+  font-size: 21px;
+}
+
+h2 span {
+  font-size: 14px;
+  padding: 3px 9px;
+  vertical-align: middle;
+}
+
+.empty {
+  text-align: center;
+  padding: 42px 18px;
+  color: var(--muted);
+}
+
+.empty svg {
+  display: block;
+  margin: 0 auto 14px;
+  color: var(--muted);
+}
+
+article p {
+  color: var(--muted);
+  margin-top: 14px;
+}
+
+main {
+  padding-bottom: 50px;
+}
+
+section,
+h2,
+strong {
+  text-shadow: 0 2px 14px #0009;
+}
+
+/* Shared native dialog styling */
+dialog {
+  padding: 20px;
+}
+
+dialog.glass {
+  width: min(440px, 94%);
+  color: white;
+  background-color: var(--dialog-bg);
+  overflow-wrap: anywhere;
+}
+
+dialog::backdrop {
+  background: #03132299;
+  backdrop-filter: blur(5px);
+}
+
+dialog label {
+  display: block;
+  margin: 14px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+dialog select,
+dialog input,
+dialog textarea {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  margin-top: 4px;
+  border: var(--edge);
+  background: #07132066;
+  color: white;
+  font: 16px var(--font-sans);
+  border-radius: 12px;
+}
+
+dialog.glass input[type='checkbox'] {
+  display: inline;
+  width: auto;
+  accent-color: var(--accent);
+}
+
+dialog input:focus,
+dialog textarea:focus,
+dialog select:focus {
+  outline: 2px solid var(--accent);
+}
+
+option,
+optgroup {
+  background: var(--option-bg);
+}
+
+@media (max-width: 760px) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .row button {
+    width: 100%;
+  }
+
+  .panel,
+  article {
+    padding: 16px;
+  }
+
+  form {
+    padding: 7px;
+    gap: 4px;
+  }
+
+  form button {
+    padding: 12px;
+  }
+
+  form svg {
+    display: none;
+  }
+
+  nav span {
+    font-size: 12px;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 560px) {
+  h1 {
+    font-size: 15vw;
+  }
+
+  h1 span {
+    display: block;
+  }
+}
+
+@media (max-width: 420px) {
+  nav span {
+    display: none;
+  }
+
+  nav img {
+    width: 124px;
+  }
+}

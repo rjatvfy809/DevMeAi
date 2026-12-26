@@ -1,0 +1,10 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>DevMeAi</title>
+<body>Вернитесь в DevMeAi.<script>
+const params = new URLSearchParams(location.search)
+history.replaceState(null,'',location.pathname)
+const state = params.get('state')
+if (state && window.opener) {
+  window.opener.postMessage({state,code:params.get('code')},location.origin)
+  window.close()
+}
+</script></body></html>

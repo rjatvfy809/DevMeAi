@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 258 64">
+  <defs>
+    <linearGradient id="sea" x2=".65" y2="1">
+      <stop stop-color="#fff"/><stop offset=".35" stop-color="#b5faff"/>
+      <stop offset=".68" stop-color="#36b6e2"/><stop offset="1" stop-color="#99fff0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="#0b2a40" fill-opacity=".84" stroke="url(#sea)" stroke-width="2"/>
+  <path fill="url(#sea)" d="M14 42V11h16a21 21 0 0 1 0 42H12l17-29 10 17-9-6-6 11h6a14 14 0 0 0 0-28h-9v12Z"/>
+  <text x="76" y="46" fill="#fff" font-family="Arial, sans-serif" font-size="41" font-weight="700" letter-spacing="-2">DevMe<tspan fill="url(#sea)">Ai</tspan></text>
+</svg>
