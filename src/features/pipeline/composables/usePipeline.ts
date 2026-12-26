@@ -522,6 +522,14 @@ export function usePipeline(options: UsePipelineOptions) {
       const msg = commitMessage.value.trim() || 'feat: apply AI pipeline changes'
       const health = await refreshBridge()
 
+      if (!changes.value.length) throw new Error('Нет файлов для применения.')
+      if ((health.online || options.directory()) && changes.value.some(change => !change.path || typeof change.content !== 'string')) {
+        if (changes.value.every(change => change.diff.trim())) {
+          downloadPatch(changes.value)
+          throw new Error('Скачан патч для ручной проверки. Не хватает полного содержимого файлов. Изменения не применены.')
+        }
+        throw new Error('Для записи запросите у разработчика полное содержимое каждого файла.')
+      }
       if (health.online) {
         status.value = 'Выполняется локальный git commit через bridge…'
         const res = await commitViaBridge(msg, changes.value)

@@ -33,6 +33,7 @@ function sendJson(res, status, payload, origin) {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = ''
+    req.setEncoding('utf8')
     req.on('data', (chunk) => {
       raw += chunk
       if (raw.length > 10_000_000) {
@@ -120,18 +121,27 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      const writtenFiles = []
-      for (const change of changes) {
-        if (typeof change?.content === 'string' && change?.path) {
-          const target = resolveInsideRoot(change.path)
-          await fs.mkdir(path.dirname(target), { recursive: true })
-          await fs.writeFile(target, change.content, 'utf8')
-          writtenFiles.push(change.path)
-        }
+      if (!Array.isArray(changes) || !changes.length ||
+          changes.some(change => !change?.path || typeof change.content !== 'string')) {
+        sendJson(res, 400, { ok: false, error: 'Для коммита нужно полное содержимое каждого файла. Запросите его у разработчика.' }, origin)
+        return
       }
 
-      await execFileAsync('git', ['add', '-A'], { cwd: ROOT })
-      const status = await execFileAsync('git', ['status', '--porcelain'], { cwd: ROOT })
+      const targets = changes.map(change => resolveInsideRoot(change.path))
+      const writtenFiles = targets.map(target => path.relative(ROOT, target))
+      const git = (...args) => execFileAsync('git', ['--literal-pathspecs', ...args, '--', ...writtenFiles], { cwd: ROOT })
+      const before = await git('status', '--porcelain', '--ignored')
+      if (before.stdout.trim()) {
+        sendJson(res, 409, { ok: false, error: 'Файлы задачи содержат локальные изменения или исключены из Git. Проверьте git status --ignored.' }, origin)
+        return
+      }
+      for (const [index, target] of targets.entries()) {
+        await fs.mkdir(path.dirname(target), { recursive: true })
+        await fs.writeFile(target, changes[index].content, 'utf8')
+      }
+
+      await git('add')
+      const status = await git('status', '--porcelain')
       if (!status.stdout.trim()) {
         sendJson(
           res,
@@ -142,7 +152,7 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      await execFileAsync('git', ['commit', '-m', commitMessage], { cwd: ROOT })
+      await git('commit', '--only', '-m', commitMessage)
       const { stdout: hash } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT })
       sendJson(
         res,
@@ -185,5 +195,5 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, HOST, () => {
-  console.log(`[DevMeAi Bridge] Listening on http://${HOST}:${PORT} (cwd: ${ROOT})`)
+  console.log(`[DevMeAi Bridge] Listening on http://${HOST}:${server.address().port} (cwd: ${ROOT})`)
 })

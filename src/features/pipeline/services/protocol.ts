@@ -142,7 +142,7 @@ export function buildDeveloperPrompt(
       "path": "src/example.ts",
       "summary": "Краткое описание изменения",
       "diff": "@@ -1,3 +1,4 @@\\n unchanged\\n-old line\\n+new line",
-      "content": "опционально: полное содержимое обновлённого файла для прямой записи"
+      "content": "обязательно: полное содержимое обновлённого файла для прямой записи"
     }
   ]
 }`,
