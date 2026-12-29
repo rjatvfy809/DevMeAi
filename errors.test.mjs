@@ -98,14 +98,18 @@ test('the collector writes valid reports and rejects the rest', async () => {
   const server = createCollector({ file, maxFileBytes: 1 })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   const url = `http://127.0.0.1:${server.address().port}/api/client-error`
-  const post = async (body, type = 'application/json') =>
-    (await fetch(url, { method: 'POST', headers: { 'Content-Type': type }, body })).status
+  const post = async (body, type = 'application/json', site = 'same-origin') => {
+    const headers = { 'Content-Type': type, ...(site ? { 'Sec-Fetch-Site': site } : {}) }
+    return (await fetch(url, { method: 'POST', headers, body })).status
+  }
 
   try {
     const body = JSON.stringify(buildReport('vue', failure(), context))
     assert.equal(await post(body), 204)
     assert.equal(await post(body), 204)
     assert.equal(await post(body, 'text/plain'), 415)
+    assert.equal(await post(body, 'application/json', 'cross-site'), 403)
+    assert.equal(await post(body, 'application/json', null), 403)
     assert.equal(await post('{}'), 400)
     assert.equal(await post(JSON.stringify({ name: 'a'.repeat(5000) })), 413)
     assert.equal((await fetch(url)).status, 405)

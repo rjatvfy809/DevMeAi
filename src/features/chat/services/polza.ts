@@ -31,6 +31,9 @@ let apiKey = readStoredKey()
 
 export const connected = (): boolean => Boolean(apiKey)
 
+/** Ключ текущего входа: нужен проверке доступа к закрытым файлам. */
+export const polzaKey = (): string => apiKey
+
 function encodeBase64Url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
     .replaceAll('+', '-')

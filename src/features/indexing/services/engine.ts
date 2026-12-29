@@ -1,5 +1,6 @@
 import type { IndexedChunk, Passage } from '../../../types/index.ts'
 import { ReadError, split } from './indexer.ts'
+import { ensureAccess } from '../../../shared/lib/gate.ts'
 
 type PendingRequest = {
   resolve: (value: Float32Array | void) => void
@@ -72,6 +73,7 @@ function sendToWorker(
 }
 
 export async function prepareModel(onStatus: (message: string) => void): Promise<void> {
+  await ensureAccess()
   if (!modelReady) {
     onStatus('Подготовка локальной модели…')
   }
@@ -82,6 +84,7 @@ export async function embed(
   text: string,
   onStatus: (message: string) => void,
 ): Promise<Float32Array> {
+  await ensureAccess()
   if (!modelReady) {
     onStatus('Подготовка локальной модели…')
   }

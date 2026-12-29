@@ -7,10 +7,11 @@
     "dev": "vite",
     "bridge": "node scripts/bridge.mjs",
     "errors": "node scripts/error-collector.mjs",
+    "gate": "node scripts/gate.mjs",
     "release-check": "node scripts/release-check.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test search.test.mjs providers.test.mjs utils.test.mjs pipeline.test.mjs review.test.mjs flow.test.mjs bridge.test.mjs errors.test.mjs"
+    "test": "node --experimental-strip-types --test search.test.mjs providers.test.mjs utils.test.mjs pipeline.test.mjs review.test.mjs flow.test.mjs bridge.test.mjs errors.test.mjs gate.test.mjs"
   },
   "dependencies": {
     "@heyputer/puter.js": "2.6.3",

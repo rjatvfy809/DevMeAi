@@ -3,12 +3,14 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { RotateCcw } from '@lucide/vue'
 import type { ChatRole, Entry } from '@/types'
 import { suppressSmartScroll } from '@/shared/composables/useSmartSectionScroll'
+import { explainError } from '@/shared/lib/error'
+import { ensureAccess } from '@/shared/lib/gate'
 import type { CycleLimits, PipelineStage } from '@/features/pipeline/types'
 import { usePipeline } from '@/features/pipeline/composables/usePipeline'
 import AcceptanceCard from '@/features/pipeline/components/AcceptanceCard.vue'
 import DevOpsCard from '@/features/pipeline/components/DevOpsCard.vue'
 import DiffViewer from '@/features/pipeline/components/DiffViewer.vue'
-import { reviewBody } from '@/features/pipeline/services/diff'
+import { downloadPatch, reviewBody } from '@/features/pipeline/services/diff'
 import MonitoringCard from '@/features/pipeline/components/MonitoringCard.vue'
 import PlanReviewCard from '@/features/pipeline/components/PlanReviewCard.vue'
 import { useAttachments } from '../composables/useAttachments'
@@ -96,6 +98,13 @@ async function handleSubmit(event?: KeyboardEvent) {
     const question = chat.message.value.trim()
     if (!question || pipeline.busy.value || recording.value || waiting.value) return
     chat.error.value = ''
+    // Вход спрашиваем до очистки поля: после отмены написанное не пропадает.
+    try {
+      await ensureAccess()
+    } catch (err) {
+      chat.error.value = explainError(err)
+      return
+    }
     chat.message.value = ''
     await pipeline.startPlanning(question)
     return
@@ -305,6 +314,7 @@ watch(
           :busy="pipeline.busy.value"
           @accept="pipeline.acceptAndCommit()"
           @refresh-bridge="pipeline.refreshBridge()"
+          @download-patch="downloadPatch(pipeline.changes.value)"
         />
       </article>
     </div>

@@ -132,13 +132,6 @@ export function useChat(options: UseChatOptions) {
 
     try {
       progress.value = 'Подготовка сообщения…'
-      if (provider.value === 'Polza.ai') {
-        signedIn.value = connected()
-      } else {
-        puterClient ??= (await import('@heyputer/puter.js')).puter
-        signedIn.value = puterClient.auth.isSignedIn()
-      }
-
       const indexedEntries = options.entries()
       if (useIndex.value && indexedEntries.length > 0 && question) {
         progress.value = 'Локальный поиск…'
@@ -149,6 +142,14 @@ export function useChat(options: UseChatOptions) {
           .filter((match) => match.score >= MIN_SIMILARITY_SCORE)
           .slice(0, MAX_CONTEXT_MATCHES)
           .map((match) => ({ path: match.path, text: match.text, include: true }))
+      }
+
+      // После поиска: вход мог произойти в окне доступа перед загрузкой модели.
+      if (provider.value === 'Polza.ai') {
+        signedIn.value = connected()
+      } else {
+        puterClient ??= (await import('@heyputer/puter.js')).puter
+        signedIn.value = puterClient.auth.isSignedIn()
       }
 
       const needsConfirmation =

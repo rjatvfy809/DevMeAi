@@ -3,6 +3,7 @@ import type { Entry } from '@/types'
 import { choice } from '@/shared/composables/usePreferences'
 import { pushErrorToast } from '@/shared/composables/useToast'
 import { reportError } from '@/shared/lib/errorReport'
+import { ACCESS_REFUSED } from '@/shared/lib/gate'
 import { indexFiles, readCachedEntries } from '../services/indexer'
 import { build, prepareModel } from '../services/engine'
 import { ensureReadPermission, folderId, getFolderById, scan } from '../services/folder'
@@ -74,7 +75,7 @@ export function useRepositoryIndex() {
       reportError('index', err)
       statusText.value = previousStatus
       error.value =
-        err instanceof DOMException
+        err instanceof DOMException && err.message !== ACCESS_REFUSED
           ? 'Не удалось открыть или сохранить индекс в браузере.'
           : err instanceof Error
             ? err.message

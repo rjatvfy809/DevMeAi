@@ -62,13 +62,15 @@ export function createCollector({ file, maxFileBytes = 10 * 1024 * 1024, now = (
     appendFileSync(file, `${JSON.stringify({ time: now().toISOString(), ...report })}\n`)
   }
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     const reply = (status) => {
       res.writeHead(status, { Connection: 'close' })
       res.end()
     }
     if (req.url !== PATH) return reply(404)
     if (req.method !== 'POST') return reply(405)
+    // Browsers set this header themselves; plain scripts and other sites fail here.
+    if (req.headers['sec-fetch-site'] !== 'same-origin') return reply(403)
     if (!String(req.headers['content-type']).startsWith('application/json')) return reply(415)
 
     const current = Math.floor(now().getTime() / 60_000)
@@ -97,6 +99,10 @@ export function createCollector({ file, maxFileBytes = 10 * 1024 * 1024, now = (
       reply(204)
     })
   })
+  // A report is tiny: a client that sends it slowly is not the site.
+  server.requestTimeout = 10_000
+  server.headersTimeout = 5_000
+  return server
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

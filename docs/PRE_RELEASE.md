@@ -18,43 +18,21 @@
 
 - [ ] Домен, VPS в РФ, HTTPS с автоматическим продлением сертификата. Без HTTPS не работают доступ к папке и вход Polza.ai.
 - [ ] Сборка: `git lfs pull`, `npm ci`, `npm test`, `npm run build`. Проверить, что модель в `dist/models/` занимает около 118 МБ, а не является указателем LFS.
-- [ ] Выложить `dist/` и настроить nginx (заготовка ниже). Карты кода `*.map` сохранить у себя для каждой выложенной сборки: по ним читаются отчёты о сбоях.
-- [ ] Приём отчётов: служба systemd (ниже).
+- [ ] Выложить `dist/` и настроить nginx по [`deploy/nginx.conf`](../deploy/nginx.conf). Карты кода `*.map` сохранить у себя для каждой выложенной сборки: по ним читаются отчёты о сбоях.
+- [ ] Приём отчётов и проверка входа: две службы systemd (ниже).
 - [ ] Сроки хранения из политики: журнал nginx — 30 дней, отчёты — 90 дней.
 - [ ] Content-Security-Policy: подобрать в режиме `Report-Only`, проверив Puter, Polza.ai и WebAssembly. Не ставить `Cross-Origin-Opener-Policy: same-origin`: он ломает окно входа.
 - [ ] В сетевой панели браузера убедиться, что шрифты, модель и WebAssembly грузятся только со своего домена.
 
-```nginx
-# в блоке http
-limit_req_zone $binary_remote_addr zone=reports:1m rate=10r/m;
+### Защита от ботов и закрытые файлы
 
-server {
-    listen 443 ssl;
-    server_name ДОМЕН;
-    root /var/www/devmeai;          # содержимое dist/
-    charset utf-8;
-    add_header X-Content-Type-Options nosniff always;
-    add_header Referrer-Policy strict-origin-when-cross-origin always;
-    add_header Strict-Transport-Security "max-age=31536000" always;
+Модель поиска, поток индексации, движок WebAssembly и промпты ролей (`/models/` и `/assets/key-*`) отдаются только после входа в Puter или Polza.ai:
 
-    location ~ \.map$ { return 404; }
-    # старые mime.types не знают .mjs и .md
-    location ~ \.mjs$ { types { } default_type text/javascript; }
-    location = /licenses.md { types { } default_type text/plain; }
+1. Браузер получает задачу в `/api/gate/challenge` и решает её (проверка «не робот» без действий посетителя).
+2. Решение и токен входа уходят в `/api/gate/session`. [`scripts/gate.mjs`](../scripts/gate.mjs) один раз спрашивает поставщика, действует ли токен, не сохраняет и не записывает его и ставит cookie на 12 часов.
+3. nginx перед отдачей закрытого файла проверяет cookie (`auth_request`). Служба не отвечает — файлы не отдаются.
 
-    location = /api/client-error {
-        access_log off;             # IP отправителя не записывается
-        limit_req zone=reports burst=10 nodelay;
-        limit_req_log_level info;
-        client_max_body_size 4k;
-        proxy_pass http://127.0.0.1:4178;
-    }
-
-    location / { try_files $uri $uri/ =404; }
-}
-```
-
-Если добавите `add_header` или `expires` внутри `location` (кеш `/assets/` и `/models/`), заголовки из `server` там нужно повторить.
+[`deploy/nginx.conf`](../deploy/nginx.conf) также ограничивает частоту запросов и число соединений с одного адреса, отклоняет скрипты по `User-Agent` и обрывает запросы сканеров. Что это не закрывает: вошедший пользователь может скачать файлы и передать дальше, а от крупной сетевой атаки нужна защита на стороне хостера.
 
 ```ini
 # /etc/systemd/system/devmeai-errors.service
@@ -68,6 +46,19 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 ```
+
+```ini
+# /etc/systemd/system/devmeai-gate.service
+[Service]
+ExecStart=/usr/bin/node /opt/devmeai/gate.mjs
+DynamicUser=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Без `GATE_SECRET` секрет cookie новый при каждом запуске: после перезапуска браузеры проходят проверку заново. Серверу нужен исходящий доступ к `api.puter.com` и `polza.ai`.
 
 ```
 # /etc/logrotate.d/devmeai
@@ -98,6 +89,8 @@ WantedBy=multi-user.target
 - [ ] Подключение папки, индексация, запись изменений.
 - [ ] Первая загрузка модели на обычном интернете: сколько ждать и понятен ли прогресс.
 - [ ] Отчёт о сбое доходит до файла; отключение в настройках его останавливает.
+- [ ] Настоящий вход Puter и настоящий вход Polza.ai открывают модель и `/assets/key-*`; без входа они отвечают 401. Проверялось только на заменах поставщиков.
+- [ ] `sudo nginx -t`, затем открыть сайт из нескольких сетей: лимиты не должны срабатывать у обычных посетителей.
 - [ ] Предупреждение в Firefox, Safari и на телефоне.
 
 ## Порядок

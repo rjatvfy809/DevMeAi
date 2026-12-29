@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, Download, GitCommitHorizontal } from '@lucide/vue'
 import type { BridgeHealth, FileChange, PlannedTask, RequirementItem, ReviewVerdict } from '../types'
-import { downloadPatch, reviewBody } from '../services/diff'
+import { reviewBody } from '../services/diff'
 import BridgeTokenField from './BridgeTokenField.vue'
 import DiffViewer from './DiffViewer.vue'
 
@@ -20,6 +20,7 @@ const props = defineProps<{
 defineEmits<{
   accept: []
   refreshBridge: []
+  downloadPatch: []
 }>()
 
 function changesForTask(taskId: string): FileChange[] {
@@ -100,7 +101,7 @@ function changesForTask(taskId: string): FileChange[] {
         <button type="button" :disabled="busy" @click="$emit('refreshBridge')">
           Проверить bridge
         </button>
-        <button type="button" :disabled="busy" @click="downloadPatch(changes)">
+        <button type="button" :disabled="busy" @click="$emit('downloadPatch')">
           <Download :size="16" />
           Скачать .patch
         </button>

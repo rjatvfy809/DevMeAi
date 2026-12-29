@@ -4,6 +4,7 @@ import { persistent, preferences } from '@/shared/composables/usePreferences'
 import { pushErrorToast } from '@/shared/composables/useToast'
 import { explainError } from '@/shared/lib/error'
 import { reportError } from '@/shared/lib/errorReport'
+import { ensureAccess } from '@/shared/lib/gate'
 import { embed } from '@/features/indexing/services/engine'
 import { rank } from '@/features/indexing/services/indexer'
 import { authorize, connected, sendPolza } from '@/features/chat/services/polza'
@@ -33,13 +34,6 @@ import {
 } from '../services/checkpoint'
 import { downloadPatch } from '../services/diff'
 import {
-  buildAcceptancePrompt,
-  buildArchitectPrompt,
-  buildDeveloperPrompt,
-  buildDevOpsPrompt,
-  buildMonitoringPrompt,
-  buildQaPrompt,
-  buildReviewerPrompt,
   parseArchitectPlan,
   parseDeveloperOutput,
   parseMonitoringReport,
@@ -331,6 +325,12 @@ export function usePipeline(options: UsePipelineOptions) {
     return merged.slice(0, 8)
   }
 
+  // Тексты ролей на выложенном сайте отдаются только после входа, поэтому грузятся по требованию.
+  async function loadPrompts() {
+    await ensureAccess()
+    return import('../services/prompts')
+  }
+
   async function callRole(kind: RoleKind, prompt: string, excerpts: string[] = []): Promise<string> {
     const role = resolveRole(kind)
     const resolvedModel = modelFor(role)
@@ -429,6 +429,7 @@ export function usePipeline(options: UsePipelineOptions) {
     stage.value = 'planning'
 
     try {
+      const { buildArchitectPrompt } = await loadPrompts()
       const excerpts = await findRagExcerpts(query)
       const answer = await callRole('Архитектор', buildArchitectPrompt(query), excerpts)
       const plan = parseArchitectPlan(answer)
@@ -466,6 +467,7 @@ export function usePipeline(options: UsePipelineOptions) {
   }
 
   async function runDeveloper(excerpts: string[], feedback?: string[]): Promise<FileChange[]> {
+    const { buildDeveloperPrompt } = await loadPrompts()
     const access = workspaceAccess(await refreshBridge())
     const prompt = buildDeveloperPrompt(activeTasks.value, requirements.value, feedback)
     const sources = new Map<string, string>()
@@ -507,9 +509,11 @@ export function usePipeline(options: UsePipelineOptions) {
     error.value = ''
     reviewCycle.value = 0
     qaCycle.value = 0
-    stage.value = 'developing'
 
     try {
+      // Вход спрашиваем до смены этапа: после отмены план остаётся на экране.
+      const { buildReviewerPrompt, buildQaPrompt, buildAcceptancePrompt } = await loadPrompts()
+      stage.value = 'developing'
       const limits = options.cycleLimits()
       const taskQuery = activeTasks.value
         .map((t) => `${t.title} ${t.files.join(' ')}`)
@@ -598,6 +602,8 @@ export function usePipeline(options: UsePipelineOptions) {
     if (stage.value === 'releasing' || stage.value === 'monitoring') {
       throw new Error('Эти изменения уже приняты и повторно не записываются. Результат — в блоке DevOps-инженера.')
     }
+    // До записи файлов: без доступа нельзя оставлять коммит без плана выпуска.
+    const { buildDevOpsPrompt } = await loadPrompts()
     const msg = commitMessage.value.trim() || 'feat: apply AI pipeline changes'
     const health = await refreshBridge()
 
@@ -713,6 +719,7 @@ export function usePipeline(options: UsePipelineOptions) {
     error.value = ''
 
     try {
+      const { buildMonitoringPrompt } = await loadPrompts()
       const excerpts = await findRagExcerpts(logs)
       const answer = await callRole('Инженер поддержки', buildMonitoringPrompt(logs), excerpts)
       monitoringReport.value = parseMonitoringReport(answer)

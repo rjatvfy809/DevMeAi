@@ -5,6 +5,8 @@ import ErrorToasts from '@/shared/components/ErrorToasts.vue'
 import SiteFooter from '@/shared/components/SiteFooter.vue'
 import BrowserNotice from '@/shared/components/BrowserNotice.vue'
 import StartGuide from '@/shared/components/StartGuide.vue'
+import AccessDialog from '@/shared/components/AccessDialog.vue'
+import DemoTour from '@/features/demo/components/DemoTour.vue'
 import { useSmartSectionScroll } from '@/shared/composables/useSmartSectionScroll'
 import RepositoryPanel from '@/features/indexing/components/RepositoryPanel.vue'
 import { useRepositoryIndex } from '@/features/indexing/composables/useRepositoryIndex'
@@ -13,6 +15,7 @@ import ChatSection from '@/features/chat/components/ChatSection.vue'
 
 const teamRef = ref<InstanceType<typeof TeamSection>>()
 const guideRef = ref<InstanceType<typeof StartGuide>>()
+const demoRef = ref<InstanceType<typeof DemoTour>>()
 
 useSmartSectionScroll()
 
@@ -46,7 +49,10 @@ const {
         Команда ИИ (архитектор, разработчик, ревьюер и тестировщик) планирует и готовит изменения в
         вашем проекте, а поиск по файлам работает прямо в браузере
       </p>
-      <button type="button" class="hero-guide" @click="guideRef?.open()">Как начать</button>
+      <div class="hero-actions">
+        <button type="button" class="hero-guide" @click="demoRef?.open()">Демо</button>
+        <button type="button" class="hero-guide" @click="guideRef?.open()">Как начать</button>
+      </div>
     </section>
 
     <div class="snap-section">
@@ -86,5 +92,9 @@ const {
 
   <SiteFooter />
   <StartGuide ref="guideRef" />
+  <ErrorBoundary fallback-title="Ошибка в демо.">
+    <DemoTour ref="demoRef" @guide="guideRef?.open()" />
+  </ErrorBoundary>
   <ErrorToasts />
+  <AccessDialog />
 </template>

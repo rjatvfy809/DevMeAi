@@ -5,13 +5,15 @@ import type { AttachmentItem } from '@/types'
 
 const message = defineModel<string>({ required: true })
 
-defineProps<{
+const props = defineProps<{
   attachments: AttachmentItem[]
   saving: boolean
   recording: boolean
   waiting: boolean
   progress: string
   error: string
+  /** Демо: кнопка вложения не открывает выбор файла на компьютере. */
+  simulated?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -19,10 +21,16 @@ const emit = defineEmits<{
   removeAttachment: [index: number]
   toggleRecording: []
   submit: [event?: KeyboardEvent]
+  pickSimulatedFile: []
 }>()
 
 const fileInput = ref<HTMLInputElement>()
 const textarea = ref<HTMLTextAreaElement>()
+
+function pickFile() {
+  if (props.simulated) emit('pickSimulatedFile')
+  else fileInput.value?.click()
+}
 
 function handleFileSelect() {
   const picker = fileInput.value
@@ -74,6 +82,7 @@ defineExpose({ focusField })
 
     <div class="tools composer-tools" :inert="saving">
       <input
+        v-if="!simulated"
         ref="fileInput"
         hidden
         multiple
@@ -84,7 +93,7 @@ defineExpose({ focusField })
       <button
         type="button"
         aria-label="Прикрепить изображение, видео или текстовый файл"
-        @click="fileInput?.click()"
+        @click="pickFile"
       >
         <Paperclip />
       </button>
