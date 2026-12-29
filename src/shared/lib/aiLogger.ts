@@ -1,3 +1,5 @@
+import { reportError } from './errorReport.ts'
+
 export interface AiLogContext {
   requestId: number
   startedAt: number
@@ -171,6 +173,7 @@ export function logAiError(
   error: unknown,
   meta?: { status?: number; raw?: unknown },
 ): void {
+  reportError('ai', error, { status: meta?.status, provider: ctx.provider })
   const durationMs = Math.round(performance.now() - ctx.startedAt)
   const message = error instanceof Error ? error.message : String(error)
   const sanitized = sanitizeForLog({

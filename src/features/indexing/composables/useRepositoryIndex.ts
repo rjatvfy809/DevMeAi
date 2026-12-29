@@ -2,6 +2,7 @@ import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { Entry } from '@/types'
 import { choice } from '@/shared/composables/usePreferences'
 import { pushErrorToast } from '@/shared/composables/useToast'
+import { reportError } from '@/shared/lib/errorReport'
 import { indexFiles, readCachedEntries } from '../services/indexer'
 import { build, prepareModel } from '../services/engine'
 import { ensureReadPermission, folderId, getFolderById, scan } from '../services/folder'
@@ -70,6 +71,7 @@ export function useRepositoryIndex() {
     try {
       await action()
     } catch (err) {
+      reportError('index', err)
       statusText.value = previousStatus
       error.value =
         err instanceof DOMException
@@ -134,6 +136,7 @@ export function useRepositoryIndex() {
       pending.value = true
       scrollTriggerY = window.scrollY
     } catch (err) {
+      reportError('index', err)
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         error.value = 'Нет доступа к папке. Проверьте разрешения браузера.'
       }

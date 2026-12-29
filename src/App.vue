@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import ErrorBoundary from '@/shared/components/ErrorBoundary.vue'
 import ErrorToasts from '@/shared/components/ErrorToasts.vue'
 import SiteFooter from '@/shared/components/SiteFooter.vue'
+import BrowserNotice from '@/shared/components/BrowserNotice.vue'
+import StartGuide from '@/shared/components/StartGuide.vue'
 import { useSmartSectionScroll } from '@/shared/composables/useSmartSectionScroll'
 import RepositoryPanel from '@/features/indexing/components/RepositoryPanel.vue'
 import { useRepositoryIndex } from '@/features/indexing/composables/useRepositoryIndex'
@@ -10,6 +12,7 @@ import TeamSection from '@/features/team/components/TeamSection.vue'
 import ChatSection from '@/features/chat/components/ChatSection.vue'
 
 const teamRef = ref<InstanceType<typeof TeamSection>>()
+const guideRef = ref<InstanceType<typeof StartGuide>>()
 
 useSmartSectionScroll()
 
@@ -34,10 +37,16 @@ const {
     </nav>
   </header>
 
+  <BrowserNotice />
+
   <main>
     <section class="hero snap-section">
       <h1>AI for <span>everything</span></h1>
-      <p>Решайте задачи прямо в браузере</p>
+      <p>
+        Команда ИИ (архитектор, разработчик, ревьюер и тестировщик) планирует и готовит изменения в
+        вашем проекте, а поиск по файлам работает прямо в браузере
+      </p>
+      <button type="button" class="hero-guide" @click="guideRef?.open()">Как начать</button>
     </section>
 
     <div class="snap-section">
@@ -76,5 +85,6 @@ const {
   </main>
 
   <SiteFooter />
+  <StartGuide ref="guideRef" />
   <ErrorToasts />
 </template>

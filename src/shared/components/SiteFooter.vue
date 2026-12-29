@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import type { ConsentChoice } from '@/types'
 import { usePreferences } from '../composables/usePreferences'
+import { chooseReporting, reportingChoice } from '../lib/errorReport'
 
 const { choice, decide } = usePreferences()
-const policyDialog = ref<HTMLDialogElement>()
 const showConsent = ref(!choice.value)
+const reports = ref(reportingChoice())
+watch(reports, chooseReporting)
 
 function selectConsent(value: ConsentChoice) {
   decide(value)
@@ -49,7 +51,9 @@ function selectConsent(value: ConsentChoice) {
       <div class="foot-bottom">
         <small>© DevMeAi</small>
         <div class="foot-legal">
-          <button type="button" @click="policyDialog?.showModal()">Политика обработки данных</button>
+          <a href="/privacy.html" target="_blank" rel="noopener">Политика обработки данных</a>
+          <a href="/terms.html" target="_blank" rel="noopener">Условия использования</a>
+          <a href="/notices.txt" target="_blank" rel="noopener">Лицензии</a>
           <button type="button" @click="showConsent = true">Настройки cookie</button>
         </div>
       </div>
@@ -64,50 +68,19 @@ function selectConsent(value: ConsentChoice) {
         индекс документов? Без согласия новые данные останутся только в этой вкладке. Выбор запомним
         на 180 дней.
       </small>
-      <button type="button" class="link" @click="policyDialog?.showModal()">
+      <label class="reports">
+        <input v-model="reports" type="checkbox" />
+        Отправлять отчёты о сбоях сайта без кода, имён файлов и текста запросов
+      </label>
+      <a class="link" href="/privacy.html" target="_blank" rel="noopener">
         Подробнее об обработке данных
-      </button>
+      </a>
     </div>
     <div class="choices">
       <button type="button" @click="selectConsent('essential')">Только необходимые</button>
       <button type="button" @click="selectConsent('persistent')">Разрешить хранение</button>
     </div>
   </aside>
-
-  <dialog ref="policyDialog" class="glass privacy" aria-label="Политика обработки данных">
-    <b>Политика обработки данных DevMeAi</b>
-    <p>
-      Информация для локальной версии. До публичного запуска необходимо указать оператора
-      персональных данных и адрес для обращений.
-    </p>
-    <p>
-      DevMeAi не устанавливает рекламные или аналитические cookie. Для запоминания выбора браузер
-      хранит настройку и время решения в localStorage. Измените решение в разделе «Настройки cookie»
-      внизу страницы.
-    </p>
-    <p>
-      При разрешении хранения настройки команды сохраняются в localStorage. В IndexedDB сохраняются
-      сообщения, вложения, ссылки на подключённые папки, пути, фрагменты документов и векторный
-      индекс для повторного поиска. Данные доступны в этом профиле браузера до удаления.
-    </p>
-    <p>
-      Отказ останавливает дальнейшее сохранение. Для удаления прежних данных очистите хранилище сайта
-      в браузере. Сообщения также можно удалять в чате. Настройки восстановления применяются при
-      следующем открытии страницы.
-    </p>
-    <p>
-      Файлы читаются на устройстве. Микрофон используется по вашему запросу. При выборе облачной
-      модели и отправке сообщения соответствующий провайдер и его поставщики могут обрабатывать
-      запрос, инструкции, историю, вложения и выбранные фрагменты за пределами РФ. Не отправляйте
-      персональные или конфиденциальные данные.
-    </p>
-    <p>
-      Для входа и работы внешних сервисов могут использоваться их собственные cookie и токены. При
-      открытии каталога моделей запрашивается публичный список Polza.ai. Внешние сайты получают
-      сетевые данные, включая IP-адрес.
-    </p>
-    <button type="button" @click="policyDialog?.close()">Закрыть</button>
-  </dialog>
 </template>
 
 <style scoped>
@@ -199,8 +172,9 @@ function selectConsent(value: ConsentChoice) {
   gap: 8px 18px;
 }
 
+.foot-legal a,
 .foot-legal button,
-.consent button.link {
+.consent a.link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -214,8 +188,9 @@ function selectConsent(value: ConsentChoice) {
   backdrop-filter: none;
 }
 
+.foot-legal a:hover,
 .foot-legal button:hover,
-.consent button.link {
+.consent a.link {
   color: var(--accent);
   text-decoration: underline;
   transform: none;
@@ -237,6 +212,22 @@ function selectConsent(value: ConsentChoice) {
   overflow: auto;
 }
 
+.consent .reports {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.reports input {
+  flex: none;
+  width: auto;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
 .choices {
   display: grid;
   gap: 8px;
@@ -246,17 +237,6 @@ function selectConsent(value: ConsentChoice) {
 .choices button {
   font-size: 14px;
   padding: 10px 16px;
-}
-
-dialog.privacy {
-  width: min(580px, 94vw);
-  max-height: 85dvh;
-}
-
-.privacy p {
-  font-size: 15px;
-  margin: 16px 0;
-  color: var(--muted);
 }
 
 @media (max-width: 680px) {

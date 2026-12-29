@@ -21,7 +21,7 @@ const CURRENT_CYCLE_VERSION = 2
 
 function readSavedRoleModels(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(ROLE_MODELS_STORAGE_KEY)
+    const raw = preferences.getItem(ROLE_MODELS_STORAGE_KEY)
     const parsed = JSON.parse(raw || '{}')
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
   } catch {
@@ -43,7 +43,7 @@ function saveRoleModels(nodesList: TeamNode[]): void {
         }
       }
     }
-    localStorage.setItem(ROLE_MODELS_STORAGE_KEY, JSON.stringify(map))
+    preferences.setItem(ROLE_MODELS_STORAGE_KEY, JSON.stringify(map))
   } catch {
     // Ignore storage errors in restricted browsers.
   }

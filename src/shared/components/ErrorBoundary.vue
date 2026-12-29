@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref } from 'vue'
 import { explainError } from '../lib/error'
+import { reportError } from '../lib/errorReport'
 
 const props = withDefaults(
   defineProps<{
@@ -15,6 +16,7 @@ const errorMessage = ref('')
 
 onErrorCaptured((error) => {
   console.error(error)
+  reportError('boundary', error)
   errorMessage.value = explainError(error, props.fallbackTitle)
   return false
 })

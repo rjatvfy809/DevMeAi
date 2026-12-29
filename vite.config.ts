@@ -40,6 +40,10 @@ function devLogPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [vue(), devLogPlugin()],
+  // Maps decode the positions in error reports. They are not linked from the bundle, and the web
+  // server must not serve them.
+  // licenses.md lists the licences of the bundled packages; the footer links to it.
+  build: { sourcemap: 'hidden', license: { fileName: 'licenses.md' } },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

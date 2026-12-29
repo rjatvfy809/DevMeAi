@@ -1,0 +1,38 @@
+/* Static legal pages: they stay readable without the application bundle. */
+body {
+  margin: 0;
+  padding: 32px 20px 64px;
+  background: #081928;
+  color: #e2f8ff;
+  font: 16px/1.6 system-ui, sans-serif;
+}
+
+main {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+h1 {
+  font-size: 28px;
+  line-height: 1.25;
+}
+
+h2 {
+  margin-top: 32px;
+  font-size: 19px;
+}
+
+a {
+  color: #67e8f9;
+}
+
+li {
+  margin: 6px 0;
+}
+
+footer {
+  margin-top: 40px;
+  padding-top: 16px;
+  border-top: 1px solid rgb(226 248 255 / 14%);
+  font-size: 14px;
+}

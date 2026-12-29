@@ -3,6 +3,7 @@ import type { ChatRole, Entry, RoleKind } from '@/types'
 import { persistent, preferences } from '@/shared/composables/usePreferences'
 import { pushErrorToast } from '@/shared/composables/useToast'
 import { explainError } from '@/shared/lib/error'
+import { reportError } from '@/shared/lib/errorReport'
 import { embed } from '@/features/indexing/services/engine'
 import { rank } from '@/features/indexing/services/indexer'
 import { authorize, connected, sendPolza } from '@/features/chat/services/polza'
@@ -248,6 +249,7 @@ export function usePipeline(options: UsePipelineOptions) {
         void refreshBridge()
       }
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err, 'Не удалось загрузить файл прогресса.')
     }
   }
@@ -436,6 +438,7 @@ export function usePipeline(options: UsePipelineOptions) {
       commitMessage.value = `feat: ${plan.tasks[0]?.title || query.slice(0, 60)}`
       stage.value = 'plan_review'
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err)
       stage.value = 'idle'
     } finally {
@@ -581,6 +584,7 @@ export function usePipeline(options: UsePipelineOptions) {
         }
       }
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err)
     } finally {
       busy.value = false
@@ -671,6 +675,7 @@ export function usePipeline(options: UsePipelineOptions) {
     try {
       await commitAccepted()
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err)
     } finally {
       busy.value = false
@@ -688,6 +693,7 @@ export function usePipeline(options: UsePipelineOptions) {
       const result = await runDevOpsCommand(command)
       releaseLogs.value.push(result)
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err)
     } finally {
       busy.value = false
@@ -711,6 +717,7 @@ export function usePipeline(options: UsePipelineOptions) {
       const answer = await callRole('Инженер поддержки', buildMonitoringPrompt(logs), excerpts)
       monitoringReport.value = parseMonitoringReport(answer)
     } catch (err) {
+      reportError('pipeline', err)
       error.value = explainError(err)
     } finally {
       busy.value = false

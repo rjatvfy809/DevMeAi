@@ -3,6 +3,7 @@ import type { AttachmentItem, ChatRole, ContextMatch, Entry, Message } from '@/t
 import { persistent } from '@/shared/composables/usePreferences'
 import { pushErrorToast } from '@/shared/composables/useToast'
 import { explainError } from '@/shared/lib/error'
+import { reportError } from '@/shared/lib/errorReport'
 import { embed } from '@/features/indexing/services/engine'
 import { rank } from '@/features/indexing/services/indexer'
 import { deleteMessages, readMessages, saveMessages } from '../services/messages'
@@ -162,6 +163,7 @@ export function useChat(options: UseChatOptions) {
         await deliver()
       }
     } catch (err) {
+      reportError('chat', err)
       error.value = explainError(err)
     } finally {
       progress.value = ''
@@ -238,6 +240,7 @@ export function useChat(options: UseChatOptions) {
       message.value = ''
       return true
     } catch (err) {
+      reportError('chat', err)
       const formatted = explainError(err)
       if (options.isReviewOpen()) {
         reviewError.value = formatted

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { X } from '@lucide/vue'
 import type { TeamRoleData } from '@/types'
 import ModelPicker from '@/features/chat/components/ModelPicker.vue'
+import { preferences } from '@/shared/composables/usePreferences'
 import { ROLES } from '../data/roles'
 
 const ASKED_STORAGE_KEY = 'devmeai-model-apply-all-asked-v1'
@@ -18,7 +19,7 @@ const pendingModel = ref('')
 
 function hasAskedApplyAll(): boolean {
   try {
-    return localStorage.getItem(ASKED_STORAGE_KEY) === '1'
+    return preferences.getItem(ASKED_STORAGE_KEY) === '1'
   } catch {
     return false
   }
@@ -26,7 +27,7 @@ function hasAskedApplyAll(): boolean {
 
 function markAskedApplyAll(): void {
   try {
-    localStorage.setItem(ASKED_STORAGE_KEY, '1')
+    preferences.setItem(ASKED_STORAGE_KEY, '1')
   } catch {
     // Ignore storage restrictions.
   }

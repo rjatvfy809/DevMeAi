@@ -154,7 +154,12 @@ p {
 .hero p {
   font-size: clamp(16px, 2vw, 20px);
   color: #f0faff;
-  margin-top: 16px;
+  margin: 16px auto 0;
+  max-width: 640px;
+}
+
+.hero-guide {
+  margin-top: 24px;
 }
 
 .panel,
