@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { indexFiles, rank, readCachedEntries, split } from './src/features/indexing/services/indexer.ts'
-import { scan } from './src/features/indexing/services/folder.ts'
+import { isIndexableFile, scan } from './src/features/indexing/services/folder.ts'
 import { saveMessages, readMessages, deleteMessages } from './src/features/chat/services/messages.ts'
 
 test('cache, file changes, removal and ranking', async () => {
@@ -125,4 +125,44 @@ test('readCachedEntries restores indexed entries by namespace after reload', asy
   assert.equal(restored.length, 1)
   assert.equal(restored[0].path, 'guide.md')
   assert.equal(restored[0].chunks[0].text, 'hello world')
+})
+
+const SECRET_NAMES = [
+  '.env', '.env.local', '.env.production', '.env.json', '.envrc', '.npmrc', 'server.pem', 'tls.key',
+  'credentials', 'credentials.json', 'Credentials.JSON', 'credentials-dev.yaml', 'aws_credentials.ini',
+  'gcpCredentials.json', 'secrets.yaml', 'secrets.toml', 'secret.yml', 'secretsProd.json',
+  'clientSecretKey.json',
+  'app.secrets.json', 'appSecret.json', 'client_secret_123.apps.googleusercontent.com.json',
+  'service-account.json', 'service_account_prod.json', 'serviceAccountKey.json',
+  'demo-firebase-adminsdk-abc12-0f9e8d.json', 'secrets.txt', 'secrets.sh',
+]
+
+test('files with secrets are not indexable by name', () => {
+  for (const name of SECRET_NAMES) assert.equal(isIndexableFile(name), false, name)
+})
+
+test('ordinary source and config files stay indexable', () => {
+  for (const name of [
+    'secrets.ts', 'credentials.ts', 'CredentialsForm.vue', 'secret_manager.py', 'service-account.ts',
+    'secrets.md', 'secretary.json', 'serviceaccount.yaml', 'environment.ts', 'env.d.ts',
+    'config.json', 'tsconfig.json', 'package.json', 'docker-compose.yml', 'keys.ts', 'Dockerfile',
+  ]) {
+    assert.equal(isIndexableFile(name), true, name)
+  }
+})
+
+test('secrets saved by an earlier index are dropped from the cache', async () => {
+  const build = async () => [{ text: 'x', vector: Float32Array.of(1) }]
+  const files = new Map(
+    ['p/credentials.json', 'p/config/.env.json', 'p/secrets.ts'].map((path) => [
+      new File(['x'], path.split('/').at(-1), { lastModified: 1 }),
+      path,
+    ]),
+  )
+  const index = () => indexFiles([...files.keys()], build, () => {}, files, 'old-ns/')
+  assert.equal((await index()).entries.length, 3)
+
+  assert.deepEqual((await readCachedEntries('old-ns')).map((e) => e.path), ['p/secrets.ts'])
+  // записи удалены из IndexedDB, а не только скрыты: повторно из кеша берётся лишь код
+  assert.equal((await index()).reused, 1)
 })

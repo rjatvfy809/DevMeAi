@@ -7,21 +7,51 @@ import type {
   RequirementItem,
   ReviewVerdict,
 } from '../types.ts'
+import { reviewBody } from './diff.ts'
 
-export function extractJsonBlock(text: string): unknown {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = fenced ? fenced[1]!.trim() : text.trim()
+const PARSE_ERROR = 'Не удалось разобрать структурированный JSON-ответ модели.'
 
-  try {
-    return JSON.parse(candidate)
-  } catch {
-    const start = candidate.indexOf('{')
-    const end = candidate.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1))
-    }
-    throw new Error('Не удалось разобрать структурированный JSON-ответ модели.')
+/** Конец объекта, начатого на start, с учётом скобок внутри строк; -1 — не закрыт. */
+function objectEnd(text: string, start: number): number {
+  let depth = 0
+  let inString = false
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]
+    if (inString) {
+      if (char === '\\') i++
+      else if (char === '"') inString = false
+    } else if (char === '"') inString = true
+    else if (char === '{') depth++
+    else if (char === '}' && --depth === 0) return i
   }
+  return -1
+}
+
+/**
+ * Ищет JSON-объект в ответе модели без опоры на ограды ```: они встречаются внутри content.
+ * С key — последний объект с этим полем, без него — самый крупный.
+ */
+export function extractJsonBlock(text: string, key?: string): unknown {
+  const found: Array<{ value: Record<string, unknown>; length: number }> = []
+  for (let start = text.indexOf('{'); start >= 0; ) {
+    const end = objectEnd(text, start)
+    let next = start + 1
+    if (end > start) {
+      try {
+        found.push({ value: JSON.parse(text.slice(start, end + 1)), length: end - start })
+        next = end + 1
+      } catch {
+        // не JSON — пробуем со следующей скобки
+      }
+    }
+    start = text.indexOf('{', next)
+  }
+
+  const picked = key
+    ? found.filter((item) => key in item.value).at(-1)
+    : found.sort((a, b) => b.length - a.length)[0]
+  if (!picked) throw new Error(PARSE_ERROR)
+  return picked.value
 }
 
 export function buildArchitectPrompt(userPrompt: string): string {
@@ -134,6 +164,8 @@ export function buildDeveloperPrompt(
   }
 
   parts.push(
+    'Ровно одна запись на файл: content содержит полный файл со всеми правками по всем задачам. ' +
+      'Существующий файл меняй, только опираясь на его полное содержимое из приложений; не сокращай и не выдумывай остальной код.',
     'Верни СТРОГО один JSON-блок ```json ... ```:',
     `{
   "changes": [
@@ -153,7 +185,7 @@ export function buildDeveloperPrompt(
 
 export function parseDeveloperOutput(text: string, fallbackTaskId?: string): FileChange[] {
   try {
-    const parsed = extractJsonBlock(text) as {
+    const parsed = extractJsonBlock(text, 'changes') as {
       changes?: Array<{
         taskId?: string
         path?: string
@@ -192,7 +224,7 @@ export function buildReviewerPrompt(tasks: PlannedTask[], changes: FileChange[])
   return [
     'Проведи код-ревью изменений разработчика на ошибки, безопасность и соответствие задачам.',
     'Задачи:\n' + tasks.map((t) => `- [${t.id}] ${t.title}: ${t.description}`).join('\n'),
-    'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${c.diff}`).join('\n\n'),
+    'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${reviewBody(c)}`).join('\n\n'),
     'Верни СТРОГО JSON ```json ... ```:\n{ "approved": true, "summary": "Краткий итог", "issues": ["Блокирующее замечание, если approved=false"] }',
   ].join('\n\n')
 }
@@ -201,7 +233,7 @@ export function buildQaPrompt(qaChecks: QaCheck[], changes: FileChange[]): strin
   return [
     'Проверь изменения по утверждённому списку проверок QA.',
     'Проверки QA:\n' + qaChecks.map((q) => `- [${q.id}] ${q.title}: ${q.criteria}`).join('\n'),
-    'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${c.diff}`).join('\n\n'),
+    'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${reviewBody(c)}`).join('\n\n'),
     'Верни СТРОГО JSON ```json ... ```:\n{ "approved": true, "summary": "Отчёт QA", "issues": ["Найденный дефект, если approved=false"] }',
   ].join('\n\n')
 }
@@ -224,10 +256,11 @@ export function buildAcceptancePrompt(
     .join('\n\n')
 }
 
+/** Одобрением считается только явное approved: true; всё непонятное — отказ. */
 export function parseVerdict(text: string): ReviewVerdict {
   try {
-    const parsed = extractJsonBlock(text) as {
-      approved?: boolean
+    const parsed = extractJsonBlock(text, 'approved') as {
+      approved?: unknown
       summary?: string
       issues?: string[]
     }
@@ -235,16 +268,15 @@ export function parseVerdict(text: string): ReviewVerdict {
       ? parsed.issues.map(String).filter((s) => s.trim().length > 0)
       : []
     return {
-      approved: typeof parsed.approved === 'boolean' ? parsed.approved : issues.length === 0,
+      approved: parsed.approved === true,
       summary: (parsed.summary || text.trim()).trim(),
       issues,
     }
   } catch {
-    const hasBlocker = /REQUEST CHANGES|FAIL|\[MUST FIX\]|КРИТИЧ|БЛОКЕР/i.test(text)
     return {
-      approved: !hasBlocker,
+      approved: false,
       summary: text.trim(),
-      issues: hasBlocker ? [text.trim()] : [],
+      issues: [`Ответ без решения approved: ${text.trim().slice(0, 500)}`],
     }
   }
 }

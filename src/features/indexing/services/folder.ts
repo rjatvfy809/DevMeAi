@@ -15,7 +15,19 @@ const IGNORED_FILES = new Set([
 ])
 const MAX_INDEXABLE_BYTES = 512 * 1024
 
+// Секреты не индексируются и не отправляются моделям. Конфиги и тексты отсекаются по имени,
+// а исходный код (secrets.ts, CredentialsForm.vue) остаётся: без него проект не разобрать.
+const SECRET_DATA_EXTENSIONS = /\.(txt|json|ya?ml|toml|ini|cfg|conf|xml|sh|bash|zsh)$/i
+// *secret* (кроме secretary), *credential*, ключи сервисных аккаунтов
+const SECRET_NAME_PATTERN = /secret(?!ar)|credential|service[-_.]?account.*\.json$|firebase-adminsdk/i
+
+export function isSecretFile(name: string): boolean {
+  if (/^\.env/i.test(name)) return true
+  return SECRET_DATA_EXTENSIONS.test(name) && SECRET_NAME_PATTERN.test(name)
+}
+
 export function isIndexableFile(name: string): boolean {
+  if (isSecretFile(name)) return false
   if (IGNORED_FILES.has(name) || name.endsWith('.min.js') || name.endsWith('.min.css')) {
     return false
   }

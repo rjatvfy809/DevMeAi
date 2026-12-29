@@ -116,6 +116,7 @@ export async function sendPolza(
   question: string,
   files: File[],
   excerpts: string[],
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!apiKey || !role.model.startsWith(POLZA_PREFIX)) {
     throw new Error('Требуется вход в Polza.ai.')
@@ -163,6 +164,7 @@ export async function sendPolza(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(requestBody),
+      signal,
     })
 
     if (response.status === 401) {

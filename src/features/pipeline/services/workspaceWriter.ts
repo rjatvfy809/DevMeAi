@@ -5,6 +5,9 @@ type PermissionCapableHandle = FileSystemDirectoryHandle & {
   requestPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
 }
 
+// Служебный каталог Git: запись в него даёт выполнение команд через config и hooks.
+const GIT_DIR_NAME = /^(\.git[. ]*|git~1)$/i
+
 function sanitizeRelativePath(rawPath: string): string[] {
   const segments = rawPath
     .replace(/\\/g, '/')
@@ -12,7 +15,10 @@ function sanitizeRelativePath(rawPath: string): string[] {
     .split('/')
     .filter(Boolean)
 
-  if (!segments.length || segments.some((segment) => segment === '.' || segment === '..')) {
+  if (
+    !segments.length ||
+    segments.some((segment) => segment === '.' || segment === '..' || GIT_DIR_NAME.test(segment))
+  ) {
     throw new Error(`Недопустимый путь файла: ${rawPath}`)
   }
   return segments
@@ -47,14 +53,12 @@ export async function applyChangesToDirectory(
     throw new Error('Браузер не выдал права на запись в подключённую папку.')
   }
 
-  const written: string[] = []
-  for (const change of writableChanges) {
-    const segments = sanitizeRelativePath(change.path)
-    // Strip root folder name if path was prefixed with it (e.g. "DevMeAi/src/...")
-    if (segments[0] === root.name && segments.length > 1) {
-      segments.shift()
-    }
+  // Сначала проверяем все пути, чтобы плохой путь не оставил часть файлов записанной.
+  const targets = writableChanges.map((change) => sanitizeRelativePath(change.path))
 
+  const written: string[] = []
+  for (const [index, change] of writableChanges.entries()) {
+    const segments = targets[index]!
     let dir = root
     for (const folder of segments.slice(0, -1)) {
       dir = await dir.getDirectoryHandle(folder, { create: true })
@@ -67,4 +71,23 @@ export async function applyChangesToDirectory(
   }
 
   return { written, skipped }
+}
+
+/** null — файла нет; исключение — прочитать нельзя. */
+export async function readFromDirectory(
+  root: FileSystemDirectoryHandle,
+  path: string,
+): Promise<string | null> {
+  const segments = sanitizeRelativePath(path)
+  try {
+    let dir = root
+    for (const folder of segments.slice(0, -1)) {
+      dir = await dir.getDirectoryHandle(folder)
+    }
+    const fileHandle = await dir.getFileHandle(segments.at(-1)!)
+    return await (await fileHandle.getFile()).text()
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'NotFoundError') return null
+    throw err
+  }
 }

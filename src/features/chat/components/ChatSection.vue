@@ -8,6 +8,7 @@ import { usePipeline } from '@/features/pipeline/composables/usePipeline'
 import AcceptanceCard from '@/features/pipeline/components/AcceptanceCard.vue'
 import DevOpsCard from '@/features/pipeline/components/DevOpsCard.vue'
 import DiffViewer from '@/features/pipeline/components/DiffViewer.vue'
+import { reviewBody } from '@/features/pipeline/services/diff'
 import MonitoringCard from '@/features/pipeline/components/MonitoringCard.vue'
 import PlanReviewCard from '@/features/pipeline/components/PlanReviewCard.vue'
 import { useAttachments } from '../composables/useAttachments'
@@ -241,7 +242,7 @@ watch(
           :key="`dev-${change.path}-${idx}`"
           :path="change.path"
           :summary="change.summary"
-          :diff="change.diff"
+          :diff="reviewBody(change)"
         />
       </article>
     </div>

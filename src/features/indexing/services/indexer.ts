@@ -1,5 +1,6 @@
 import type { Entry, Passage, RankedMatch } from '../../../types/index.ts'
 import { openDatabase, runTransaction } from '../../../shared/lib/idb.ts'
+import { isSecretFile } from './folder.ts'
 
 export type { Entry, Passage, RankedMatch }
 
@@ -34,8 +35,17 @@ export async function readCachedEntries(namespace: string): Promise<Entry[]> {
       return () => request.result as Entry[]
     })
     const prefix = `${namespace}/`
-    return all
-      .filter((item) => item.path.startsWith(prefix))
+    const own = all.filter((item) => item.path.startsWith(prefix))
+    // Записи, сохранённые до появления фильтра секретов, удаляются и моделям не попадают.
+    const secret = own.filter((item) => isSecretFile(item.path.split('/').at(-1)!))
+    if (secret.length) {
+      await runTransaction<void>(db, INDEX_STORE.name, 'readwrite', (store) => {
+        for (const item of secret) store.delete(item.path)
+        return () => undefined
+      })
+    }
+    return own
+      .filter((item) => !secret.includes(item))
       .map((item) => ({ ...item, path: item.path.slice(prefix.length) }))
   } finally {
     db.close()

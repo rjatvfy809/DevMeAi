@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Activity, RefreshCw, Terminal } from '@lucide/vue'
 import type { BridgeHealth, CommandRunResult, CommitResult, ReleasePlan } from '../types'
+import BridgeTokenField from './BridgeTokenField.vue'
 
 defineProps<{
   commitResult?: CommitResult
@@ -43,9 +44,11 @@ function handleCustomRun() {
         <b>Локальный Node-bridge</b>
         <small>
           {{
-            bridge.online
-              ? `Подключён · ${bridge.cwd} (${bridge.branch || 'git'})`
-              : 'Не запущен. Выполните в терминале проекта: npm run bridge'
+            !bridge.online
+              ? 'Не запущен. Выполните в терминале проекта: npm run bridge'
+              : bridge.authorized
+                ? `Подключён · ${bridge.cwd} (${bridge.branch || 'git'})`
+                : 'Запущен, но нужен токен.'
           }}
         </small>
       </div>
@@ -54,6 +57,11 @@ function handleCustomRun() {
         Проверить
       </button>
     </div>
+    <BridgeTokenField
+      v-if="bridge.online && !bridge.authorized"
+      :busy="busy"
+      @saved="$emit('refreshBridge')"
+    />
 
     <div v-if="releasePlan" class="plan-box">
       <p>{{ releasePlan.summary }}</p>
@@ -63,7 +71,7 @@ function handleCustomRun() {
           <code>{{ cmd }}</code>
           <button
             type="button"
-            :disabled="busy || !bridge.online"
+            :disabled="busy || !bridge.authorized"
             @click="$emit('runCommand', cmd)"
           >
             <Terminal :size="15" />
@@ -76,12 +84,12 @@ function handleCustomRun() {
         <input
           v-model="customCommand"
           placeholder="Своя команда (например git status или npm run build)"
-          :disabled="busy || !bridge.online"
+          :disabled="busy || !bridge.authorized"
           @keydown.enter.prevent="handleCustomRun"
         />
         <button
           type="button"
-          :disabled="busy || !bridge.online || !customCommand.trim()"
+          :disabled="busy || !bridge.authorized || !customCommand.trim()"
           @click="handleCustomRun"
         >
           Выполнить

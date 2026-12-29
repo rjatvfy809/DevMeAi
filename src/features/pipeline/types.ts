@@ -36,6 +36,10 @@ export interface FileChange {
   summary: string
   diff: string
   content?: string
+  /** Файл, который видел разработчик: null — нового файла ещё нет, undefined — не читали. */
+  original?: string | null
+  /** Почему content отброшен и файл не будет записан. */
+  blocked?: string
 }
 
 export interface ReviewVerdict {
@@ -73,6 +77,7 @@ export interface MonitoringReport {
 
 export interface BridgeHealth {
   online: boolean
+  authorized?: boolean
   cwd?: string
   branch?: string
 }

@@ -3,11 +3,29 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 
 const execFileAsync = promisify(execFile)
 const PORT = Number(process.env.DEVMEAI_BRIDGE_PORT || 4177)
 const HOST = '127.0.0.1'
 const ROOT = process.cwd()
+// Без токена любая страница на localhost могла бы выполнять команды через bridge.
+const TOKEN = process.env.DEVMEAI_BRIDGE_TOKEN || randomBytes(24).toString('hex')
+const TOKEN_HEADER = 'x-devmeai-token'
+const COMMAND_TIMEOUT_MS = Number(process.env.DEVMEAI_COMMAND_TIMEOUT_MS) || 60_000
+const KILL_GRACE_MS = 2_000
+const MAX_READ_BYTES = 1_000_000
+const MAX_READ_FILES = 50
+// Служебный каталог Git: запись в него даёт выполнение команд через config и hooks.
+const GIT_DIR_NAME = /^(\.git[. ]*|git~1)$/i
+const runningCommands = new Set()
+
+class RequestError extends Error {
+  constructor(message, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
 
 function isAllowedOrigin(origin) {
   if (!origin) return true
@@ -23,7 +41,7 @@ function sendJson(res, status, payload, origin) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8' }
   if (origin && isAllowedOrigin(origin)) {
     headers['Access-Control-Allow-Origin'] = origin
-    headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-DevMeAi-Token'
     headers['Access-Control-Allow-Methods'] = 'GET,POST,OPTIONS'
   }
   res.writeHead(status, headers)
@@ -52,13 +70,63 @@ function readJsonBody(req) {
   })
 }
 
-function resolveInsideRoot(relativePath) {
+function isAuthorized(req) {
+  const given = Buffer.from(String(req.headers[TOKEN_HEADER] || ''))
+  const expected = Buffer.from(TOKEN)
+  return given.length === expected.length && timingSafeEqual(given, expected)
+}
+
+async function resolveInsideRoot(relativePath) {
   const cleaned = String(relativePath).replace(/\\/g, '/').replace(/^\/+/, '')
   const resolved = path.resolve(ROOT, cleaned)
   if (!resolved.startsWith(ROOT + path.sep)) {
-    throw new Error(`Path escapes workspace: ${relativePath}`)
+    throw new RequestError(`Path escapes workspace: ${relativePath}`)
+  }
+
+  let current = ROOT
+  for (const segment of path.relative(ROOT, resolved).split(path.sep)) {
+    if (GIT_DIR_NAME.test(segment)) {
+      throw new RequestError(`Доступ к служебному каталогу Git запрещён: ${relativePath}`)
+    }
+    current = path.join(current, segment)
+    const stats = await fs.lstat(current).catch((error) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (stats?.isSymbolicLink()) {
+      throw new RequestError(`Путь проходит через символическую ссылку: ${relativePath}`)
+    }
   }
   return resolved
+}
+
+async function isGitIgnored(file) {
+  try {
+    await execFileAsync('git', ['check-ignore', '-q', '--', file], { cwd: ROOT })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// content: null — файла нет; error — файл есть, но отдавать его нельзя.
+async function readWorkspaceFile(requested) {
+  try {
+    const target = await resolveInsideRoot(requested)
+    const stats = await fs.stat(target).catch((error) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!stats) return { path: requested, content: null }
+    if (!stats.isFile()) return { path: requested, error: 'Это не файл.' }
+    if (stats.size > MAX_READ_BYTES) return { path: requested, error: 'Файл слишком большой.' }
+    if (await isGitIgnored(path.relative(ROOT, target))) {
+      return { path: requested, error: 'Файл исключён из Git.' }
+    }
+    return { path: requested, content: await fs.readFile(target, 'utf8') }
+  } catch (error) {
+    return { path: requested, error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 async function currentBranch() {
@@ -70,14 +138,44 @@ async function currentBranch() {
   }
 }
 
+// Команда идёт через shell, поэтому завершать нужно всю группу, а не только его.
+function killTree(child, signal) {
+  if (!child.pid) return
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], () => {})
+    return
+  }
+  try {
+    process.kill(-child.pid, signal)
+  } catch {
+    // Группа уже завершилась.
+  }
+}
+
 function runShellCommand(command) {
   return new Promise((resolve) => {
-    const child = spawn(command, { cwd: ROOT, shell: true })
+    const child = spawn(command, { cwd: ROOT, shell: true, detached: process.platform !== 'win32' })
+    runningCommands.add(child)
     let output = ''
+    let timedOut = false
+    let forceTimer
     const timer = setTimeout(() => {
-      child.kill('SIGTERM')
-      output += '\n[timeout: command terminated after 60s]'
-    }, 60_000)
+      timedOut = true
+      output += `\n[timeout: command terminated after ${COMMAND_TIMEOUT_MS / 1000}s]`
+      killTree(child, 'SIGTERM')
+      forceTimer = setTimeout(() => {
+        killTree(child, 'SIGKILL')
+        child.stdout.destroy()
+        child.stderr.destroy()
+      }, KILL_GRACE_MS)
+    }, COMMAND_TIMEOUT_MS)
+
+    const finish = (result) => {
+      clearTimeout(timer)
+      clearTimeout(forceTimer)
+      runningCommands.delete(child)
+      resolve(result)
+    }
 
     child.stdout.on('data', (chunk) => {
       output += chunk.toString()
@@ -86,12 +184,11 @@ function runShellCommand(command) {
       output += chunk.toString()
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ ok: code === 0, exitCode: code ?? 1, output: output.trim() })
+      if (timedOut) killTree(child, 'SIGKILL')
+      finish({ ok: code === 0 && !timedOut, exitCode: code ?? 1, output: output.trim() })
     })
     child.on('error', (error) => {
-      clearTimeout(timer)
-      resolve({ ok: false, exitCode: 1, output: error.message })
+      finish({ ok: false, exitCode: 1, output: error.message })
     })
   })
 }
@@ -109,7 +206,24 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'GET' && req.url === '/health') {
-      sendJson(res, 200, { ok: true, cwd: ROOT, branch: await currentBranch() }, origin)
+      const authorized = isAuthorized(req)
+      const details = authorized ? { cwd: ROOT, branch: await currentBranch() } : {}
+      sendJson(res, 200, { ok: true, authorized, ...details }, origin)
+      return
+    }
+
+    if (req.method === 'POST' && !isAuthorized(req)) {
+      sendJson(res, 401, { ok: false, error: 'Неверный токен bridge. Скопируйте его из терминала, где запущен bridge.' }, origin)
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/files/read') {
+      const { paths } = await readJsonBody(req)
+      if (!Array.isArray(paths) || paths.length > MAX_READ_FILES ||
+          paths.some(item => typeof item !== 'string' || !item)) {
+        throw new RequestError(`Передайте не более ${MAX_READ_FILES} путей.`)
+      }
+      sendJson(res, 200, { ok: true, files: await Promise.all(paths.map(readWorkspaceFile)) }, origin)
       return
     }
 
@@ -127,7 +241,7 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      const targets = changes.map(change => resolveInsideRoot(change.path))
+      const targets = await Promise.all(changes.map(change => resolveInsideRoot(change.path)))
       const writtenFiles = targets.map(target => path.relative(ROOT, target))
       const git = (...args) => execFileAsync('git', ['--literal-pathspecs', ...args, '--', ...writtenFiles], { cwd: ROOT })
       const before = await git('status', '--porcelain', '--ignored')
@@ -169,9 +283,9 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && req.url === '/logs') {
       const entry = await readJsonBody(req)
-      const logDir = path.join(ROOT, 'logs')
-      await fs.mkdir(logDir, { recursive: true })
-      await fs.appendFile(path.join(logDir, 'devmeai.log'), `${JSON.stringify(entry)}\n`, 'utf8')
+      const logFile = await resolveInsideRoot('logs/devmeai.log')
+      await fs.mkdir(path.dirname(logFile), { recursive: true })
+      await fs.appendFile(logFile, `${JSON.stringify(entry)}\n`, 'utf8')
       sendJson(res, 200, { ok: true }, origin)
       return
     }
@@ -190,10 +304,23 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { ok: false, error: 'Not found' }, origin)
   } catch (error) {
-    sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }, origin)
+    const status = error instanceof RequestError ? error.status : 500
+    sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) }, origin)
   }
 })
 
+// Отдельные группы процессов не получают Ctrl+C от терминала, поэтому гасим их сами.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => {
+    for (const child of runningCommands) killTree(child, 'SIGKILL')
+    process.exit(0)
+  })
+}
+
 server.listen(PORT, HOST, () => {
-  console.log(`[DevMeAi Bridge] Listening on http://${HOST}:${server.address().port} (cwd: ${ROOT})`)
+  const tokenHint = process.env.DEVMEAI_BRIDGE_TOKEN ? 'из DEVMEAI_BRIDGE_TOKEN' : TOKEN
+  console.log(
+    `[DevMeAi Bridge] Listening on http://${HOST}:${server.address().port} (cwd: ${ROOT})\n` +
+    `[DevMeAi Bridge] Token: ${tokenHint}`,
+  )
 })

@@ -8,7 +8,7 @@
     "bridge": "node scripts/bridge.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test search.test.mjs providers.test.mjs utils.test.mjs pipeline.test.mjs bridge.test.mjs"
+    "test": "node --experimental-strip-types --test search.test.mjs providers.test.mjs utils.test.mjs pipeline.test.mjs review.test.mjs flow.test.mjs bridge.test.mjs"
   },
   "dependencies": {
     "@heyputer/puter.js": "2.6.3",

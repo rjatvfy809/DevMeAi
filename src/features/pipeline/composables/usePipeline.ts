@@ -22,7 +22,7 @@ import type {
   RequirementItem,
   ReviewVerdict,
 } from '../types'
-import { checkBridgeHealth, commitViaBridge, runDevOpsCommand } from '../services/bridgeClient'
+import { checkBridgeHealth, commitViaBridge, readViaBridge, runDevOpsCommand } from '../services/bridgeClient'
 import {
   CHECKPOINT_STORAGE_KEY,
   downloadSnapshot,
@@ -45,16 +45,32 @@ import {
   parseReleasePlan,
   parseVerdict,
 } from '../services/protocol'
-import { applyChangesToDirectory } from '../services/workspaceWriter'
+import {
+  loadSources,
+  normalizePath,
+  resolveChanges,
+  sourceExcerpts,
+  verifyTargets,
+  type Workspace,
+} from '../services/sources'
+import { applyChangesToDirectory, readFromDirectory } from '../services/workspaceWriter'
 
 const RAG_MIN_SCORE = 0.65
 const RAG_MAX_EXCERPTS = 5
 const RAG_MAX_QUERY_CHARS = 500
 const ROLE_CALL_TIMEOUT_MS = 90_000
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  onTimeout?: () => void,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms)
+    const timer = setTimeout(() => {
+      reject(new Error(message))
+      onTimeout?.()
+    }, ms)
     promise.then(
       (value) => {
         clearTimeout(timer)
@@ -336,10 +352,12 @@ export function usePipeline(options: UsePipelineOptions) {
         await authorize()
       }
       status.value = `Модель: ${resolvedModel}`
+      const request = new AbortController()
       const text = await withTimeout(
-        sendPolza(role, [], prompt, [], excerpts),
+        sendPolza(role, [], prompt, [], excerpts, request.signal),
         ROLE_CALL_TIMEOUT_MS,
         `Превышено время ожидания ответа от ${role.name} (${resolvedModel}).`,
+        () => request.abort(),
       )
       console.info('[DevMeAi Pipeline] Role replied', {
         role: role.name,
@@ -359,6 +377,7 @@ export function usePipeline(options: UsePipelineOptions) {
     }
 
     status.value = `Модель: ${resolvedModel}`
+    // Puter SDK не умеет отменять запрос: по таймауту ответ только отбрасывается.
     const text = await withTimeout(
       sendChat(puterClient, role, [], prompt, [], excerpts),
       ROLE_CALL_TIMEOUT_MS,
@@ -425,6 +444,60 @@ export function usePipeline(options: UsePipelineOptions) {
     }
   }
 
+  function workspaceAccess(health: BridgeHealth): Workspace | null {
+    const dir = options.directory()
+    const rootNames = [dir?.name, health.cwd?.split(/[\\/]/).filter(Boolean).at(-1)].filter(
+      (name): name is string => Boolean(name),
+    )
+    if (health.online && health.authorized) {
+      return {
+        rootNames,
+        read: async (path) => {
+          const [file] = await readViaBridge([path])
+          if (!file || file.error) throw new Error(file?.error ?? 'Bridge не вернул файл.')
+          return file.content ?? null
+        },
+      }
+    }
+    return dir ? { rootNames, read: (path) => readFromDirectory(dir, path) } : null
+  }
+
+  async function runDeveloper(excerpts: string[], feedback?: string[]): Promise<FileChange[]> {
+    const access = workspaceAccess(await refreshBridge())
+    const prompt = buildDeveloperPrompt(activeTasks.value, requirements.value, feedback)
+    const sources = new Map<string, string>()
+
+    if (access) {
+      const requested = activeTasks.value.flatMap((t) => t.files).map(normalizePath)
+      const indexed = options
+        .entries()
+        .map((entry) => entry.path)
+        .filter((path) => requested.some((file) => path === file || path.endsWith(`/${file}`)))
+      await loadSources([...requested, ...indexed], access, sources)
+    }
+
+    const ask = async () => {
+      // обрывки индекса уже приложенных файлов только путают: пробелы в них схлопнуты
+      const fragments = excerpts.filter((excerpt) => {
+        const path = excerpt.split('\n')[0]!
+        return ![...sources.keys()].some((file) => path === file || path.endsWith(`/${file}`))
+      })
+      const answer = await callRole('Разработчик', prompt, [...sourceExcerpts(sources), ...fragments])
+      return parseDeveloperOutput(answer, activeTasks.value[0]?.id)
+    }
+
+    const proposed = await ask()
+    if (!access) return proposed
+
+    const first = await resolveChanges(proposed, access, sources)
+    const known = sources.size
+    await loadSources(first.missing, access, sources)
+    if (sources.size === known) return first.changes
+
+    status.value = 'Разработчику досылаются полные файлы…'
+    return (await resolveChanges(await ask(), access, sources)).changes
+  }
+
   async function approvePlanAndExecute() {
     if (busy.value || !activeTasks.value.length) return
     busy.value = true
@@ -447,12 +520,7 @@ export function usePipeline(options: UsePipelineOptions) {
       while (!done) {
         // Stage 03: Developer (fresh dialog with approved tasks + vector search excerpts)
         stage.value = 'developing'
-        const devAnswer = await callRole(
-          'Разработчик',
-          buildDeveloperPrompt(activeTasks.value, requirements.value, feedback),
-          excerpts,
-        )
-        changes.value = parseDeveloperOutput(devAnswer, activeTasks.value[0]?.id)
+        changes.value = await runDeveloper(excerpts, feedback)
 
         // Stage 04: Code Review
         stage.value = 'reviewing'
@@ -493,14 +561,21 @@ export function usePipeline(options: UsePipelineOptions) {
       stage.value = 'acceptance'
       await refreshBridge()
 
-      if (options.acceptanceAI()) {
+      const rejected = [
+        reviewVerdict.value?.approved ? '' : 'код-ревью',
+        qaVerdict.value?.approved ? '' : 'QA',
+      ].filter(Boolean)
+
+      if (rejected.length) {
+        error.value = `Лимит доработок исчерпан, а ${rejected.join(' и ')} не одобрили изменения. ИИ-приёмка и коммит пропущены — решите вручную.`
+      } else if (options.acceptanceAI()) {
         const pmAnswer = await callRole(
           'Менеджер продукта',
           buildAcceptancePrompt(requirements.value, activeTasks.value, changes.value, qaVerdict.value),
         )
         const pmVerdict = parseVerdict(pmAnswer)
         if (pmVerdict.approved) {
-          await acceptAndCommit()
+          await commitAccepted()
         } else {
           error.value = `ИИ-приёмка отклонила релиз: ${pmVerdict.summary}`
         }
@@ -513,43 +588,53 @@ export function usePipeline(options: UsePipelineOptions) {
     }
   }
 
-  async function acceptAndCommit() {
-    if (busy.value) return
-    busy.value = true
-    error.value = ''
+  async function commitAccepted() {
+    // Повторное нажатие заменило бы результат с хешем коммита на «Нет новых изменений»
+    // и ещё раз вызвало бы DevOps-модель.
+    if (stage.value === 'releasing' || stage.value === 'monitoring') {
+      throw new Error('Эти изменения уже приняты и повторно не записываются. Результат — в блоке DevOps-инженера.')
+    }
+    const msg = commitMessage.value.trim() || 'feat: apply AI pipeline changes'
+    const health = await refreshBridge()
 
-    try {
-      const msg = commitMessage.value.trim() || 'feat: apply AI pipeline changes'
-      const health = await refreshBridge()
-
-      if (!changes.value.length) throw new Error('Нет файлов для применения.')
-      if ((health.online || options.directory()) && changes.value.some(change => !change.path || typeof change.content !== 'string')) {
-        if (changes.value.every(change => change.diff.trim())) {
-          downloadPatch(changes.value)
-          throw new Error('Скачан патч для ручной проверки. Не хватает полного содержимого файлов. Изменения не применены.')
-        }
-        throw new Error('Для записи запросите у разработчика полное содержимое каждого файла.')
+    if (!changes.value.length) throw new Error('Нет файлов для применения.')
+    if ((health.online || options.directory()) && changes.value.some(change => !change.path || typeof change.content !== 'string')) {
+      const reasons = changes.value
+        .filter((change) => change.blocked)
+        .map((change) => ` ${change.path}: ${change.blocked}`)
+        .join('')
+      if (changes.value.every(change => change.diff.trim())) {
+        downloadPatch(changes.value)
+        throw new Error(`Скачан патч для ручной проверки. Не хватает полного содержимого файлов. Изменения не применены.${reasons}`)
       }
-      if (health.online) {
-        status.value = 'Выполняется локальный git commit через bridge…'
-        const res = await commitViaBridge(msg, changes.value)
-        commitResult.value = { mode: 'bridge', hash: res.hash, summary: res.summary }
-      } else {
-        const dir = options.directory()
-        if (dir) {
-          status.value = 'Запись файлов через File System Access API…'
-          const { written } = await applyChangesToDirectory(dir, changes.value)
-          if (written.length > 0) {
-            commitResult.value = {
-              mode: 'browser-fs',
-              summary: `Записано файлов в локальную папку: ${written.length}. Для git commit запустите локальный bridge (npm run bridge) или выполните git commit -am "${msg}".`,
-            }
-          } else {
-            downloadPatch(changes.value)
-            commitResult.value = {
-              mode: 'patch',
-              summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && git commit -am "${msg}".`,
-            }
+      throw new Error(`Для записи запросите у разработчика полное содержимое каждого файла.${reasons}`)
+    }
+    if (health.online && !health.authorized) {
+      throw new Error('Bridge запущен, но не подключён: введите токен из его консоли. Изменения не применены.')
+    }
+    if (
+      !health.online &&
+      !options.directory() &&
+      changes.value.some((c) => !c.diff.trim() && (c.content === undefined || c.content !== c.original))
+    ) {
+      throw new Error('Патч собрать не из чего: не у всех файлов есть diff. Подключите папку проекта или bridge.')
+    }
+    const access = workspaceAccess(health)
+    if (access) changes.value = await verifyTargets(changes.value, access)
+
+    if (health.online) {
+      status.value = 'Выполняется локальный git commit через bridge…'
+      const res = await commitViaBridge(msg, changes.value)
+      commitResult.value = { mode: 'bridge', hash: res.hash, summary: res.summary }
+    } else {
+      const dir = options.directory()
+      if (dir) {
+        status.value = 'Запись файлов через File System Access API…'
+        const { written } = await applyChangesToDirectory(dir, changes.value)
+        if (written.length > 0) {
+          commitResult.value = {
+            mode: 'browser-fs',
+            summary: `Записано файлов в локальную папку: ${written.length}. Для git commit запустите локальный bridge (npm run bridge) или выполните git commit -am "${msg}".`,
           }
         } else {
           downloadPatch(changes.value)
@@ -558,17 +643,33 @@ export function usePipeline(options: UsePipelineOptions) {
             summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && git commit -am "${msg}".`,
           }
         }
+      } else {
+        downloadPatch(changes.value)
+        commitResult.value = {
+          mode: 'patch',
+          summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && git commit -am "${msg}".`,
+        }
       }
+    }
 
-      // Stage 07: DevOps Release Plan
-      stage.value = 'releasing'
-      const devOpsAnswer = await callRole(
-        'DevOps-инженер',
-        buildDevOpsPrompt(activeTasks.value, changes.value, commitResult.value.summary),
-      )
-      releasePlan.value = parseReleasePlan(devOpsAnswer)
-      releaseLogs.value = []
-      await refreshBridge()
+    // Stage 07: DevOps Release Plan
+    stage.value = 'releasing'
+    const devOpsAnswer = await callRole(
+      'DevOps-инженер',
+      buildDevOpsPrompt(activeTasks.value, changes.value, commitResult.value.summary),
+    )
+    releasePlan.value = parseReleasePlan(devOpsAnswer)
+    releaseLogs.value = []
+    await refreshBridge()
+  }
+
+  async function acceptAndCommit() {
+    if (busy.value) return
+    busy.value = true
+    error.value = ''
+
+    try {
+      await commitAccepted()
     } catch (err) {
       error.value = explainError(err)
     } finally {

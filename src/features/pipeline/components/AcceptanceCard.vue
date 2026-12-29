@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Check, Download, GitCommitHorizontal } from '@lucide/vue'
 import type { BridgeHealth, FileChange, PlannedTask, RequirementItem, ReviewVerdict } from '../types'
-import { downloadPatch } from '../services/diff'
+import { downloadPatch, reviewBody } from '../services/diff'
+import BridgeTokenField from './BridgeTokenField.vue'
 import DiffViewer from './DiffViewer.vue'
 
 const commitMessage = defineModel<string>('commitMessage', { required: true })
@@ -69,7 +70,7 @@ function changesForTask(taskId: string): FileChange[] {
           :key="`${task.id}-${change.path}-${idx}`"
           :path="change.path"
           :summary="change.summary"
-          :diff="change.diff"
+          :diff="reviewBody(change)"
         />
       </details>
     </div>
@@ -82,11 +83,18 @@ function changesForTask(taskId: string): FileChange[] {
 
       <small class="bridge-status">
         {{
-          bridge.online
-            ? `Локальный git-bridge подключён (ветка: ${bridge.branch || 'main'}) — коммит будет выполнен автоматически.`
-            : 'Локальный bridge не запущен (npm run bridge): при подтверждении файлы запишутся через File System API или скачается .patch.'
+          !bridge.online
+            ? 'Локальный bridge не запущен (npm run bridge): при подтверждении файлы запишутся через File System API или скачается .patch.'
+            : bridge.authorized
+              ? `Локальный git-bridge подключён (ветка: ${bridge.branch || 'main'}) — коммит будет выполнен автоматически.`
+              : 'Локальный bridge запущен, но нужен токен — без него коммит не выполнится.'
         }}
       </small>
+      <BridgeTokenField
+        v-if="bridge.online && !bridge.authorized"
+        :busy="busy"
+        @saved="$emit('refreshBridge')"
+      />
 
       <div class="tools commit-actions">
         <button type="button" :disabled="busy" @click="$emit('refreshBridge')">

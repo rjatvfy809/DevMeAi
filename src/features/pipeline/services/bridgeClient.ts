@@ -1,15 +1,47 @@
 import type { BridgeHealth, CommandRunResult, FileChange } from '../types.ts'
 
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:4177'
+const TOKEN_STORAGE_KEY = 'devmeai-bridge-token'
+let memoryToken = ''
+
+export function setBridgeToken(token: string): void {
+  memoryToken = token.trim()
+  try {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, memoryToken)
+  } catch {
+    // Хранилище недоступно: токен живёт до перезагрузки страницы.
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  let token = memoryToken
+  try {
+    token = sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? memoryToken
+  } catch {
+    // См. setBridgeToken.
+  }
+  return token ? { 'X-DevMeAi-Token': token } : {}
+}
 
 export async function checkBridgeHealth(baseUrl = DEFAULT_BRIDGE_URL): Promise<BridgeHealth> {
   try {
     const response = await fetch(`${baseUrl}/health`, {
+      headers: authHeaders(),
       signal: AbortSignal.timeout(2500),
     })
     if (!response.ok) return { online: false }
-    const data = (await response.json()) as { ok?: boolean; cwd?: string; branch?: string }
-    return { online: Boolean(data.ok), cwd: data.cwd, branch: data.branch }
+    const data = (await response.json()) as {
+      ok?: boolean
+      authorized?: boolean
+      cwd?: string
+      branch?: string
+    }
+    return {
+      online: Boolean(data.ok),
+      authorized: data.authorized === true,
+      cwd: data.cwd,
+      branch: data.branch,
+    }
   } catch {
     return { online: false }
   }
@@ -22,8 +54,11 @@ export async function commitViaBridge(
 ): Promise<{ hash?: string; summary: string }> {
   const response = await fetch(`${baseUrl}/git/commit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, changes }),
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({
+      message,
+      changes: changes.map(({ path, content }) => ({ path, content })),
+    }),
   })
   const data = (await response.json()) as { ok?: boolean; hash?: string; summary?: string; error?: string }
   if (!response.ok || !data.ok) {
@@ -38,7 +73,7 @@ export async function runDevOpsCommand(
 ): Promise<CommandRunResult> {
   const response = await fetch(`${baseUrl}/devops/run`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ command }),
   })
   const data = (await response.json()) as {
@@ -56,4 +91,25 @@ export async function runDevOpsCommand(
     exitCode: data.exitCode ?? (data.ok ? 0 : 1),
     output: data.output || '',
   }
+}
+
+export async function readViaBridge(
+  paths: string[],
+  baseUrl = DEFAULT_BRIDGE_URL,
+): Promise<Array<{ path: string; content?: string | null; error?: string }>> {
+  const response = await fetch(`${baseUrl}/files/read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ paths }),
+    signal: AbortSignal.timeout(20_000),
+  })
+  const data = (await response.json()) as {
+    ok?: boolean
+    files?: Array<{ path: string; content?: string | null; error?: string }>
+    error?: string
+  }
+  if (!response.ok || !data.ok || !data.files) {
+    throw new Error(data.error || 'Не удалось прочитать файлы через локальный bridge.')
+  }
+  return data.files
 }
