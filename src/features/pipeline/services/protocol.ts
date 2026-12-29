@@ -26,18 +26,23 @@ function objectEnd(text: string, start: number): number {
   return -1
 }
 
-/**
- * Ищет JSON-объект в ответе модели без опоры на ограды ```: они встречаются внутри content.
- * С key — последний объект с этим полем, без него — самый крупный.
- */
-export function extractJsonBlock(text: string, key?: string): unknown {
-  const found: Array<{ value: Record<string, unknown>; length: number }> = []
+type JsonObject = Record<string, unknown>
+
+interface Found {
+  value: JsonObject
+  start: number
+  end: number
+}
+
+/** Все JSON-объекты верхнего уровня без опоры на ограды ```: они встречаются внутри content. */
+function jsonObjects(text: string): Found[] {
+  const found: Found[] = []
   for (let start = text.indexOf('{'); start >= 0; ) {
     const end = objectEnd(text, start)
     let next = start + 1
     if (end > start) {
       try {
-        found.push({ value: JSON.parse(text.slice(start, end + 1)), length: end - start })
+        found.push({ value: JSON.parse(text.slice(start, end + 1)), start, end })
         next = end + 1
       } catch {
         // не JSON — пробуем со следующей скобки
@@ -45,12 +50,46 @@ export function extractJsonBlock(text: string, key?: string): unknown {
     }
     start = text.indexOf('{', next)
   }
+  return found
+}
 
+/** С key — последний объект с этим полем, без него — самый крупный. */
+export function extractJsonBlock(text: string, key?: string): unknown {
+  const found = jsonObjects(text)
   const picked = key
     ? found.filter((item) => key in item.value).at(-1)
-    : found.sort((a, b) => b.length - a.length)[0]
+    : found.sort((a, b) => b.end - b.start - (a.end - a.start))[0]
   if (!picked) throw new Error(PARSE_ERROR)
   return picked.value
+}
+
+const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(str).filter(Boolean) : []
+
+const objects = (value: unknown): JsonObject[] =>
+  Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : []
+
+/** Повторяющиеся id задач смешивают их изменения и ключи списков. */
+function uniqueId(wanted: unknown, prefix: string, used: Set<string>): string {
+  let id = str(wanted)
+  for (let n = used.size + 1; !id || used.has(id); n++) id = `${prefix}${n}`
+  used.add(id)
+  return id
+}
+
+/** Строки из образцов в prompts.ts: модель, вернувшая их, не выполнила задачу. */
+const ECHO = {
+  requirements: ['Проверяемое требование 1', 'Требование 2'],
+  taskTitle: 'Короткое название задачи',
+  taskDescription: 'Что именно сделать разработчику',
+  qaTitle: 'Название проверки',
+  content: 'обязательно: полное содержимое',
+  changeSummary: 'Краткое описание изменения',
+  verdicts: ['Краткий итог', 'Отчёт QA', 'Решение о приёмке'],
+  release: 'Описание шагов релиза',
+  rootCause: 'Техническая причина ошибки со ссылкой на файлы',
 }
 
 export function parseArchitectPlan(text: string): {
@@ -58,49 +97,57 @@ export function parseArchitectPlan(text: string): {
   tasks: PlannedTask[]
   qaChecks: QaCheck[]
 } {
+  if (!text.trim()) throw new Error('Архитектор вернул пустой ответ. Повторите запрос.')
+
+  let parsed: JsonObject = {}
   try {
-    const parsed = extractJsonBlock(text) as {
-      requirements?: string[]
-      tasks?: Array<{ id?: string; title?: string; description?: string; files?: string[] }>
-      qaChecks?: Array<{ id?: string; title?: string; criteria?: string }>
-    }
-
-    const requirements: RequirementItem[] = (parsed.requirements ?? [])
-      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      .map((item, idx) => ({ id: `R${idx + 1}`, text: item.trim(), met: true }))
-
-    const tasks: PlannedTask[] = (parsed.tasks ?? [])
-      .filter((item) => item && (item.title || item.description))
-      .map((item, idx) => ({
-        id: item.id || `T${idx + 1}`,
-        title: (item.title || `Задача ${idx + 1}`).trim(),
-        description: (item.description || '').trim(),
-        files: Array.isArray(item.files) ? item.files.map(String) : [],
-        selected: true,
-      }))
-
-    const qaChecks: QaCheck[] = (parsed.qaChecks ?? [])
-      .filter((item) => item && (item.title || item.criteria))
-      .map((item, idx) => ({
-        id: item.id || `QA${idx + 1}`,
-        title: (item.title || `Проверка ${idx + 1}`).trim(),
-        criteria: (item.criteria || '').trim(),
-        selected: true,
-      }))
-
-    if (tasks.length > 0) {
-      return {
-        requirements: requirements.length
-          ? requirements
-          : [{ id: 'R1', text: 'Выполнить утверждённые задачи без регрессий.', met: true }],
-        tasks,
-        qaChecks: qaChecks.length
-          ? qaChecks
-          : [{ id: 'QA1', title: 'Базовая проверка', criteria: 'Основной сценарий работает без ошибок.', selected: true }],
-      }
-    }
+    parsed = extractJsonBlock(text) as JsonObject
   } catch {
-    // Fallback below if model returned plain markdown instead of JSON.
+    // Обычный текст вместо JSON уходит в запасной план ниже: его всё равно утверждает пользователь.
+  }
+
+  const requirements: RequirementItem[] = strings(parsed.requirements)
+    .filter((item) => !ECHO.requirements.includes(item))
+    .map((item, idx) => ({ id: `R${idx + 1}`, text: item, met: true }))
+
+  const listed = objects(parsed.tasks).filter((item) => str(item.title) || str(item.description))
+  const real = listed.filter(
+    (item) => str(item.title) !== ECHO.taskTitle && str(item.description) !== ECHO.taskDescription,
+  )
+  if (listed.length && !real.length) {
+    throw new Error('Архитектор повторил образец ответа вместо плана. Повторите запрос или смените модель.')
+  }
+
+  const taskIds = new Set<string>()
+  const tasks: PlannedTask[] = real.map((item, idx) => ({
+    id: uniqueId(item.id, 'T', taskIds),
+    title: str(item.title) || `Задача ${idx + 1}`,
+    description: str(item.description),
+    files: strings(item.files),
+    selected: true,
+  }))
+
+  const qaIds = new Set<string>()
+  const qaChecks: QaCheck[] = objects(parsed.qaChecks)
+    .filter((item) => str(item.title) || str(item.criteria))
+    .filter((item) => str(item.title) !== ECHO.qaTitle)
+    .map((item, idx) => ({
+      id: uniqueId(item.id, 'QA', qaIds),
+      title: str(item.title) || `Проверка ${idx + 1}`,
+      criteria: str(item.criteria),
+      selected: true,
+    }))
+
+  if (tasks.length > 0) {
+    return {
+      requirements: requirements.length
+        ? requirements
+        : [{ id: 'R1', text: 'Выполнить утверждённые задачи без регрессий.', met: true }],
+      tasks,
+      qaChecks: qaChecks.length
+        ? qaChecks
+        : [{ id: 'QA1', title: 'Базовая проверка', criteria: 'Основной сценарий работает без ошибок.', selected: true }],
+    }
   }
 
   return {
@@ -125,109 +172,124 @@ export function parseArchitectPlan(text: string): {
   }
 }
 
+/** Изменения разработчика; пустой список — в ответе нет ни JSON с changes, ни unified diff. */
 export function parseDeveloperOutput(text: string, fallbackTaskId?: string): FileChange[] {
+  let parsed: JsonObject | undefined
   try {
-    const parsed = extractJsonBlock(text, 'changes') as {
-      changes?: Array<{
-        taskId?: string
-        path?: string
-        summary?: string
-        diff?: string
-        content?: string
-      }>
-    }
+    parsed = extractJsonBlock(text, 'changes') as JsonObject
+  } catch {
+    // ниже — разбор обычного diff
+  }
 
-    const changes = (parsed.changes ?? [])
-      .filter((item) => item && (item.path || item.diff))
+  if (parsed) {
+    return objects(parsed.changes)
+      .filter((item) => str(item.path) || str(item.diff))
+      .filter(
+        (item) =>
+          !str(item.content).startsWith(ECHO.content) &&
+          !(str(item.path) === 'src/example.ts' && str(item.summary) === ECHO.changeSummary),
+      )
       .map((item) => ({
-        taskId: item.taskId || fallbackTaskId,
-        path: (item.path || 'changes.txt').trim(),
-        summary: (item.summary || 'Изменения кода').trim(),
-        diff: (item.diff || '').trim(),
+        taskId: str(item.taskId) || fallbackTaskId,
+        path: str(item.path) || 'changes.txt',
+        summary: str(item.summary) || 'Изменения кода',
+        diff: str(item.diff),
         content: typeof item.content === 'string' ? item.content : undefined,
       }))
-
-    if (changes.length > 0) return changes
-  } catch {
-    // Fallback to raw diff/code block.
   }
+
+  const fenced = /```(?:diff|patch)\n([\s\S]*?)```/.exec(text)?.[1]
+  const diff = (fenced ?? text).trim()
+  if (!/^(diff --git |@@ .*@@|--- \S.*\n\+\+\+ )/m.test(diff)) return []
 
   return [
     {
       taskId: fallbackTaskId,
       path: 'proposed-changes.diff',
       summary: 'Предложенные изменения разработчика',
-      diff: text.trim(),
+      diff,
     },
   ]
 }
 
-/** Одобрением считается только явное approved: true; всё непонятное — отказ. */
-export function parseVerdict(text: string): ReviewVerdict {
-  try {
-    const parsed = extractJsonBlock(text, 'approved') as {
-      approved?: unknown
-      summary?: string
-      issues?: string[]
-    }
-    const issues = Array.isArray(parsed.issues)
-      ? parsed.issues.map(String).filter((s) => s.trim().length > 0)
-      : []
-    return {
-      approved: parsed.approved === true,
-      summary: (parsed.summary || text.trim()).trim(),
-      issues,
-    }
-  } catch {
-    return {
-      approved: false,
-      summary: text.trim(),
-      issues: [`Ответ без решения approved: ${text.trim().slice(0, 500)}`],
-    }
-  }
+function approvals(value: unknown): unknown[] {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, item]) =>
+    key === 'approved' ? [item] : approvals(item),
+  )
 }
 
+/**
+ * Одобрением считается только явное approved: true. Любое другое approved в ответе — в другом блоке,
+ * во вложенном объекте или в повреждённом JSON — означает отказ, как и повтор образца.
+ */
+export function parseVerdict(text: string): ReviewVerdict {
+  const found = jsonObjects(text)
+  const verdicts = found.map((item) => item.value).filter((value) => 'approved' in value)
+  const picked = verdicts.filter((value) => value.approved !== true).at(-1) ?? verdicts.at(-1)
+
+  const outside = found.reduceRight(
+    (rest, item) => rest.slice(0, item.start) + rest.slice(item.end + 1),
+    text,
+  )
+  const approved =
+    verdicts.length > 0 &&
+    found.flatMap((item) => approvals(item.value)).every((value) => value === true) &&
+    !/approved["'»]?\s*:\s*["']?false/i.test(outside) &&
+    !ECHO.verdicts.includes(str(picked?.summary))
+
+  const issues = strings(picked?.issues)
+  if (!approved && !issues.length) {
+    issues.push(`Ответ без однозначного решения approved: ${text.trim().slice(0, 500)}`)
+  }
+  return { approved, summary: str(picked?.summary) || text.trim(), issues }
+}
+
+const DEFAULT_COMMANDS = ['npm test', 'npm run build']
+const MAX_COMMANDS = 10
+const MAX_COMMAND_CHARS = 200
+
 export function parseReleasePlan(text: string): ReleasePlan {
+  let parsed: JsonObject | undefined
   try {
-    const parsed = extractJsonBlock(text) as {
-      summary?: string
-      commands?: string[]
-      rollback?: string
-    }
-    return {
-      summary: (parsed.summary || 'План релиза подготовлен.').trim(),
-      commands:
-        Array.isArray(parsed.commands) && parsed.commands.length > 0
-          ? parsed.commands.map(String)
-          : ['npm test', 'npm run build'],
-      rollback: (parsed.rollback || 'git revert HEAD').trim(),
-    }
+    parsed = extractJsonBlock(text) as JsonObject
   } catch {
-    return {
-      summary: text.trim() || 'План релиза подготовлен.',
-      commands: ['npm test', 'npm run build'],
-      rollback: 'git revert HEAD',
-    }
+    // ниже — план по умолчанию с текстом ответа
+  }
+
+  // Команда становится кнопкой запуска: только короткие однострочные строки без скрытых символов.
+  const commands = [...new Set(strings(parsed?.commands))]
+    .filter((command) => command.length <= MAX_COMMAND_CHARS && !/\p{C}/u.test(command))
+    .slice(0, MAX_COMMANDS)
+  const summary = parsed ? str(parsed.summary) : text.trim()
+
+  return {
+    summary: summary && summary !== ECHO.release ? summary : 'План релиза подготовлен.',
+    commands: commands.length ? commands : [...DEFAULT_COMMANDS],
+    rollback: str(parsed?.rollback) || 'git revert HEAD',
   }
 }
 
 export function parseMonitoringReport(text: string): MonitoringReport {
+  let parsed: JsonObject = {}
   try {
-    const parsed = extractJsonBlock(text) as Partial<MonitoringReport>
-    return {
-      severity: (parsed.severity || 'P3 · Medium').trim(),
-      rootCause: (parsed.rootCause || text.trim()).trim(),
-      files: Array.isArray(parsed.files) ? parsed.files.map(String) : [],
-      workaround: (parsed.workaround || 'Не требуется').trim(),
-      followUpTask: (parsed.followUpTask || `Исправить проблему: ${text.trim().slice(0, 200)}`).trim(),
-    }
+    parsed = extractJsonBlock(text, 'rootCause') as JsonObject
   } catch {
-    return {
-      severity: 'P3 · Medium',
-      rootCause: text.trim(),
-      files: [],
-      workaround: 'Проверьте логи и воспроизведите ошибку локально.',
-      followUpTask: `Исправить ошибку из мониторинга:\n${text.trim().slice(0, 400)}`,
-    }
+    // без rootCause отчёта нет
+  }
+
+  const rootCause = str(parsed.rootCause)
+  if (!rootCause || rootCause === ECHO.rootCause) {
+    throw new Error(
+      `Инженер поддержки вернул ответ не по формату, повторите анализ. Начало ответа: ${text.trim().slice(0, 200)}`,
+    )
+  }
+
+  return {
+    severity: str(parsed.severity) || 'P3 · Medium',
+    rootCause,
+    files: strings(parsed.files),
+    workaround: str(parsed.workaround) || 'Не требуется',
+    followUpTask: str(parsed.followUpTask) || `Исправить проблему: ${rootCause.slice(0, 400)}`,
   }
 }

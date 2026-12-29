@@ -9,6 +9,7 @@ import { rank } from '@/features/indexing/services/indexer'
 import { deleteMessages, readMessages, saveMessages } from '../services/messages'
 import { authorize, connected, sendPolza } from '../services/polza'
 import { channelFor, modelFor, sendChat } from '../services/puter'
+import { MAX_MESSAGE_CHARS, TOO_LONG, isBlank } from '../data/limits'
 
 const MIN_SIMILARITY_SCORE = 0.75
 const MAX_CONTEXT_MATCHES = 3
@@ -103,7 +104,7 @@ export function useChat(options: UseChatOptions) {
       saving.value ||
       busyGuards.recording ||
       busyGuards.waiting ||
-      (!question && options.attachments.value.length === 0)
+      (isBlank(question) && options.attachments.value.length === 0)
     ) {
       return
     }
@@ -111,6 +112,11 @@ export function useChat(options: UseChatOptions) {
     const selected = activeRole.value
     error.value = ''
 
+    // Надиктованный текст обходит ограничение поля ввода.
+    if (question.length > MAX_MESSAGE_CHARS) {
+      error.value = TOO_LONG
+      return
+    }
     if (!selected) {
       error.value = 'Добавьте роль в редакторе.'
       return

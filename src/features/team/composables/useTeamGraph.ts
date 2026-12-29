@@ -12,6 +12,7 @@ import {
   ROLES,
   STAGE_OWNERS,
 } from '../data/roles'
+import { MAX_CYCLES } from '@/features/pipeline/types'
 
 const LEGACY_LAYOUT_KEY = 'devmeai-team-v1'
 const CIRCULAR_LAYOUT_KEY = 'devmeai-team-circle-v1'
@@ -23,7 +24,11 @@ function readSavedRoleModels(): Record<string, string> {
   try {
     const raw = preferences.getItem(ROLE_MODELS_STORAGE_KEY)
     const parsed = JSON.parse(raw || '{}')
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    // Испорченная запись не должна стать «моделью» роли.
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
   } catch {
     return {}
   }
@@ -85,6 +90,7 @@ function normalizeLegacyNode(node: TeamNode): void {
   const { data, type } = node
   if (!data) return
 
+  if (type === 'role' && !data.name?.trim()) data.name = data.kind
   if (data.kind === 'Тестировщик' && data.name === 'Тестировщик · QA') {
     data.name = 'Тестировщик'
   }
@@ -262,8 +268,8 @@ export function useTeamGraph() {
       (e) => e.data?.repeats && qaIds.has(e.source) && devIds.has(e.target),
     )
     return {
-      review: reviewEdge?.data?.repeats ?? 0,
-      testing: qaEdge?.data?.repeats ?? 0,
+      review: Math.min(reviewEdge?.data?.repeats ?? 0, MAX_CYCLES),
+      testing: Math.min(qaEdge?.data?.repeats ?? 0, MAX_CYCLES),
     }
   })
 

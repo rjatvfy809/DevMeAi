@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { RotateCcw } from '@lucide/vue'
+import { RotateCcw, Square } from '@lucide/vue'
+import { MAX_MESSAGE_CHARS, TOO_LONG, isBlank } from '../data/limits'
 import type { ChatRole, Entry } from '@/types'
 import { suppressSmartScroll } from '@/shared/composables/useSmartSectionScroll'
 import { explainError } from '@/shared/lib/error'
+import { findSecret } from '@/shared/lib/secrets'
 import { ensureAccess } from '@/shared/lib/gate'
 import type { CycleLimits, PipelineStage } from '@/features/pipeline/types'
 import { usePipeline } from '@/features/pipeline/composables/usePipeline'
@@ -44,6 +46,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   configure: [id: string]
+  filesWritten: []
 }>()
 
 const composerRef = ref<InstanceType<typeof MessageComposer>>()
@@ -79,9 +82,20 @@ const pipeline = usePipeline({
   directory: () => props.directory,
   acceptanceAI: () => props.acceptanceAI,
   cycleLimits: () => props.cycleLimits,
+  onFilesWritten: () => emit('filesWritten'),
 })
 
 const stageRank = computed(() => STAGE_ORDER[pipeline.stage.value])
+
+// Архитектор не ответил — задача возвращается в пустое поле, чтобы не набирать её заново.
+watch(
+  () => pipeline.stage.value,
+  (next, previous) => {
+    if (previous === 'planning' && next === 'idle' && !chat.message.value) {
+      chat.message.value = pipeline.userPrompt.value
+    }
+  },
+)
 
 const { recording, waiting, toggleRecording } = useAudioRecorder(
   (file) => attach(file),
@@ -90,14 +104,28 @@ const { recording, waiting, toggleRecording } = useAudioRecorder(
   },
 )
 
+/** Сообщение с секретом, о котором уже предупредили: повторная отправка проходит. */
+let warnedMessage = ''
+
 async function handleSubmit(event?: KeyboardEvent) {
   if (event?.shiftKey || event?.isComposing) return
   event?.preventDefault()
 
+  const secret = findSecret(chat.message.value)
+  if (secret && warnedMessage !== chat.message.value) {
+    warnedMessage = chat.message.value
+    chat.error.value = `В сообщении есть ${secret} — модель получит его как есть. Уберите секрет или отправьте ещё раз.`
+    return
+  }
+
   if (attachments.value.length === 0) {
     const question = chat.message.value.trim()
-    if (!question || pipeline.busy.value || recording.value || waiting.value) return
+    if (isBlank(question) || pipeline.busy.value || recording.value || waiting.value) return
     chat.error.value = ''
+    if (question.length > MAX_MESSAGE_CHARS) {
+      chat.error.value = TOO_LONG
+      return
+    }
     // Вход спрашиваем до очистки поля: после отмены написанное не пропадает.
     try {
       await ensureAccess()
@@ -208,6 +236,11 @@ watch(
       </article>
     </div>
 
+    <button v-if="pipeline.stoppable.value" type="button" class="stop-run" @click="pipeline.stop()">
+      <Square :size="14" />
+      Стоп
+    </button>
+
     <!-- Stage 1: Architect -->
     <div v-if="stageRank >= 1" ref="architectBlockRef" class="snap-section stage-block">
       <article v-if="pipeline.stage.value === 'planning'" class="glass" role="status">
@@ -246,6 +279,10 @@ watch(
       <article v-else class="glass">
         <b class="role-heading">Разработчик</b>
         <small>Подготовлено изменений по файлам: {{ pipeline.changes.value.length }}</small>
+        <details v-if="pipeline.sentFiles.value.length">
+          <summary>Модели отправлены полные тексты файлов: {{ pipeline.sentFiles.value.length }}</summary>
+          <small v-for="path in pipeline.sentFiles.value" :key="path" class="sent-file">{{ path }}</small>
+        </details>
         <DiffViewer
           v-for="(change, idx) in pipeline.changes.value"
           :key="`dev-${change.path}-${idx}`"
@@ -312,7 +349,9 @@ watch(
           :qa-verdict="pipeline.qaVerdict.value"
           :bridge="pipeline.bridge.value"
           :busy="pipeline.busy.value"
+          :committed="pipeline.stage.value !== 'acceptance'"
           @accept="pipeline.acceptAndCommit()"
+          @rework="pipeline.rework()"
           @refresh-bridge="pipeline.refreshBridge()"
           @download-patch="downloadPatch(pipeline.changes.value)"
         />
@@ -371,6 +410,22 @@ watch(
 </template>
 
 <style scoped>
+.sent-file {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.stop-run {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 30;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .submitted-task {
   margin-top: 24px;
 }

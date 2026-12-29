@@ -42,6 +42,11 @@ function close() {
   dialog.value?.close()
 }
 
+/** Без имени роль не узнать на схеме и в сообщениях. Сюда ведут и крестик, и Esc. */
+function restoreName() {
+  if (current.value && !current.value.name.trim()) current.value.name = current.value.kind
+}
+
 function handleModelChange(nextModel: string) {
   if (!current.value) return
   const previous = current.value.model
@@ -67,7 +72,7 @@ defineExpose({ open, close })
 </script>
 
 <template>
-  <dialog ref="dialog" class="glass" aria-label="Настройки роли">
+  <dialog ref="dialog" class="glass" aria-label="Настройки роли" @close="restoreName">
     <template v-if="current">
       <div class="tools">
         <b>Настройки · {{ current.kind }}</b>

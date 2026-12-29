@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Check, Download, GitCommitHorizontal } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
+import { Check, Download, GitCommitHorizontal, RotateCcw } from '@lucide/vue'
 import type { BridgeHealth, FileChange, PlannedTask, RequirementItem, ReviewVerdict } from '../types'
 import { reviewBody } from '../services/diff'
 import BridgeTokenField from './BridgeTokenField.vue'
@@ -15,13 +16,26 @@ const props = defineProps<{
   qaVerdict?: ReviewVerdict
   bridge: BridgeHealth
   busy: boolean
+  /** Изменения уже приняты: повторно их не записывают. */
+  committed?: boolean
 }>()
 
 defineEmits<{
   accept: []
+  rework: []
   refreshBridge: []
   downloadPatch: []
 }>()
+
+const rejected = computed(
+  () => !(props.reviewVerdict?.approved && props.qaVerdict?.approved),
+)
+const override = ref(false)
+// Согласие относится к конкретным замечаниям и на новый результат не переносится.
+watch(
+  () => [props.reviewVerdict, props.qaVerdict],
+  () => (override.value = false),
+)
 
 function changesForTask(taskId: string): FileChange[] {
   const matched = props.changes.filter((change) => change.taskId === taskId)
@@ -76,7 +90,14 @@ function changesForTask(taskId: string): FileChange[] {
       </details>
     </div>
 
-    <div class="commit-box">
+    <p v-if="committed" class="bridge-status">
+      Изменения приняты. Результат — в блоке DevOps-инженера ниже.
+    </p>
+    <div v-else class="commit-box">
+      <label v-if="rejected" class="req-check">
+        <input v-model="override" type="checkbox" :disabled="busy" />
+        <span>Принять несмотря на замечания: проверяющие не одобрили изменения</span>
+      </label>
       <label>
         Сообщение коммита
         <input v-model="commitMessage" class="commit-input" :disabled="busy" />
@@ -94,6 +115,7 @@ function changesForTask(taskId: string): FileChange[] {
       <BridgeTokenField
         v-if="bridge.online && !bridge.authorized"
         :busy="busy"
+        :rejected="bridge.rejected"
         @saved="$emit('refreshBridge')"
       />
 
@@ -105,7 +127,16 @@ function changesForTask(taskId: string): FileChange[] {
           <Download :size="16" />
           Скачать .patch
         </button>
-        <button type="button" class="primary" :disabled="busy" @click="$emit('accept')">
+        <button v-if="rejected" type="button" :disabled="busy" @click="$emit('rework')">
+          <RotateCcw :size="16" />
+          Запустить разработчика снова
+        </button>
+        <button
+          type="button"
+          class="primary"
+          :disabled="busy || (rejected && !override)"
+          @click="$emit('accept')"
+        >
           <GitCommitHorizontal :size="17" />
           Принять и закоммитить
         </button>

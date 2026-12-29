@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, access } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { once } from 'node:events'
+import { commitCommand } from './src/features/pipeline/services/gitCommand.ts'
 
 async function startBridge(t, cwd, env = {}) {
   const child = spawn(process.execPath, [resolve('scripts/bridge.mjs')], {
@@ -87,7 +88,7 @@ test('bridge keeps writes out of .git and symlinks', { timeout: 15000 }, async t
   await symlink(join(outside, 'missing'), join(cwd, 'dangling'))
   const config = await readFile(join(cwd, '.git', 'config'), 'utf8')
   const { url, headers } = await startBridge(t, cwd)
-  const paths = ['.git/config', 'x/../.GIT/config', '.git/hooks/pre-commit', 'link/new', 'filelink', 'dangling', '../outside/secret']
+  const paths = ['.git/config', 'x/../.GIT/config', '.git/hooks/pre-commit', '.husky/pre-commit', 'a/.VSCode./tasks.json', '.npmrc', 'link/new', 'filelink', 'dangling', '../outside/secret']
   for (const path of paths) {
     const response = await fetch(url + '/git/commit', {
       method: 'POST', headers, body: JSON.stringify({ message: 'm', changes: [{ path: 'ok', content: 'ok' }, { path, content: 'bad' }] }),
@@ -135,4 +136,80 @@ test('bridge stops the whole command tree on timeout', { timeout: 15000, skip: p
   }
   await new Promise(done => setTimeout(done, 2500))
   assert.equal(await exists(join(cwd, 'marker')), false)
+})
+
+async function committedRepo(t) {
+  const { cwd } = await tempRepo(t)
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false'], ['core.hooksPath', '.git/hooks']]) {
+    git('config', key, value)
+  }
+  await writeFile(join(cwd, 'a'), 'original')
+  git('add', 'a')
+  git('commit', '-qm', 'initial')
+  return { cwd, git }
+}
+
+async function committer(t, cwd) {
+  const { url, headers } = await startBridge(t, cwd)
+  const send = async body => {
+    const response = await fetch(url + '/git/commit', { method: 'POST', headers, body })
+    return { status: response.status, ...(await response.json()) }
+  }
+  return { send, commit: (changes, message = 'task') => send(JSON.stringify({ message, changes })) }
+}
+
+test('bridge refuses bad batches before writing anything', { timeout: 15000 }, async t => {
+  const { cwd, git } = await committedRepo(t)
+  const { commit, send } = await committer(t, cwd)
+  const file = path => ({ path, content: 'x' })
+
+  for (const paths of [['clash', 'clash/inner.js'], ['twin//n.js', 'twin/n.js'], ['b', 'B'], ['a/inner'], ['ok', 'evil\u202egpj.js'], ['ok', 'two\nlines']]) {
+    assert.equal((await commit(paths.map(file))).status, 400, JSON.stringify(paths))
+  }
+  for (const body of ['{oops', 'null', '[]']) assert.equal((await send(body)).status, 400, body)
+  assert.equal((await send(`"${'x'.repeat(10_000_001)}"`)).status, 413)
+  for (const path of ['clash', 'twin', 'b', 'ok']) assert.equal(await exists(join(cwd, path)), false, path)
+  assert.equal(git('status', '--porcelain'), '')
+})
+
+test('bridge restores the project when git refuses the commit', { timeout: 15000, skip: process.platform === 'win32' }, async t => {
+  const { cwd, git } = await committedRepo(t)
+  const { commit } = await committer(t, cwd)
+  const hook = join(cwd, '.git/hooks/pre-commit')
+  await mkdir(join(cwd, '.git/hooks'), { recursive: true })
+  await writeFile(hook, '#!/bin/sh\necho hook says no >&2\nexit 1\n', { mode: 0o755 })
+  const changes = [{ path: 'a', content: 'changed' }, { path: 'deep/er/new', content: 'n' }]
+
+  const refused = await commit(changes)
+  assert.equal(refused.status, 500)
+  assert.match(refused.error, /hook says no/)
+  assert.equal(await readFile(join(cwd, 'a'), 'utf8'), 'original')
+  assert.equal(await exists(join(cwd, 'deep')), false)
+  assert.equal(git('status', '--porcelain'), '')
+
+  await rm(hook)
+  assert.equal((await commit(changes)).status, 200)
+})
+
+test('bridge gives each parallel commit its own hash', { timeout: 15000 }, async t => {
+  const { cwd, git } = await committedRepo(t)
+  const { commit } = await committer(t, cwd)
+  const names = ['one', 'two', 'three', 'four']
+  const results = await Promise.all(names.map(name => commit([{ path: name, content: name }], name)))
+  for (const [index, result] of results.entries()) {
+    assert.equal(result.status, 200, result.error)
+    assert.equal(git('show', '--pretty=%s', '--name-only', result.hash), `${names[index]}\n\n${names[index]}`)
+  }
+})
+
+test('the suggested commit command takes new files and runs nothing from the message', { skip: process.platform === 'win32' }, async t => {
+  const { cwd, git } = await committedRepo(t)
+  const message = `it's "done"; $(touch pwned) \`touch pwned\``
+  const names = ['a', "new file's $(touch pwned).txt"]
+  for (const name of names) await writeFile(join(cwd, name), 'changed')
+  execFileSync('sh', ['-c', commitCommand(message, names)], { cwd })
+  assert.equal(git('log', '-1', '--pretty=%s'), message)
+  assert.equal(git('status', '--porcelain'), '')
+  assert.equal(await exists(join(cwd, 'pwned')), false)
 })

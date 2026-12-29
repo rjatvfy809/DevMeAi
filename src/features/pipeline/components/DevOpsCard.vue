@@ -60,6 +60,7 @@ function handleCustomRun() {
     <BridgeTokenField
       v-if="bridge.online && !bridge.authorized"
       :busy="busy"
+      :rejected="bridge.rejected"
       @saved="$emit('refreshBridge')"
     />
 

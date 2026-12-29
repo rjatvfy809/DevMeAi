@@ -24,6 +24,7 @@ import type {
   RequirementItem,
   ReviewVerdict,
 } from '../types'
+import { MAX_CYCLES } from '../types'
 import { checkBridgeHealth, commitViaBridge, readViaBridge, runDevOpsCommand } from '../services/bridgeClient'
 import {
   CHECKPOINT_STORAGE_KEY,
@@ -49,6 +50,7 @@ import {
   type Workspace,
 } from '../services/sources'
 import { applyChangesToDirectory, readFromDirectory } from '../services/workspaceWriter'
+import { commitCommand } from '../services/gitCommand'
 
 const RAG_MIN_SCORE = 0.65
 const RAG_MAX_EXCERPTS = 5
@@ -79,12 +81,27 @@ function withTimeout<T>(
   })
 }
 
+const STOPPED = 'Остановлено: ответ модели больше не ожидается.'
+
+/** Отклоняется сразу после отмены, даже если сама работа прерываться не умеет. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(new Error(STOPPED))
+    if (signal.aborted) cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
+}
+
+const cycleLimit = (value: number) => Math.min(MAX_CYCLES, Math.max(0, Math.floor(value) || 0))
+
 export interface UsePipelineOptions {
   roles: () => ChatRole[]
   entries: () => Entry[]
   directory: () => FileSystemDirectoryHandle | undefined
   acceptanceAI: () => boolean
   cycleLimits: () => CycleLimits
+  onFilesWritten?: () => void
 }
 
 export function usePipeline(options: UsePipelineOptions) {
@@ -98,6 +115,8 @@ export function usePipeline(options: UsePipelineOptions) {
   })
 
   const userPrompt = ref('')
+  /** Файлы, чьи полные тексты ушли модели: она может дозапросить любые, поэтому они видны на экране. */
+  const sentFiles = ref<string[]>([])
   const requirements = ref<RequirementItem[]>([])
   const tasks = ref<PlannedTask[]>([])
   const qaChecks = ref<QaCheck[]>([])
@@ -116,6 +135,31 @@ export function usePipeline(options: UsePipelineOptions) {
   const monitoringReport = ref<MonitoringReport>()
   const bridge = ref<BridgeHealth>({ online: false })
   const restoredNotice = ref('')
+  const stoppable = ref(false)
+
+  let current: AbortController | undefined
+
+  /** Выполняет обращения к моделям так, чтобы их можно было остановить кнопкой. Запись файлов сюда не входит. */
+  async function cancellable<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    current = controller
+    stoppable.value = true
+    try {
+      return await abortable(work(controller.signal), controller.signal)
+    } finally {
+      stoppable.value = false
+      current = undefined
+    }
+  }
+
+  function stop() {
+    current?.abort()
+  }
+
+  function fail(err: unknown) {
+    if (explainError(err) !== STOPPED) reportError('pipeline', err)
+    error.value = explainError(err)
+  }
 
   let puterClient: typeof import('@heyputer/puter.js').puter | undefined
 
@@ -331,7 +375,13 @@ export function usePipeline(options: UsePipelineOptions) {
     return import('../services/prompts')
   }
 
-  async function callRole(kind: RoleKind, prompt: string, excerpts: string[] = []): Promise<string> {
+  async function callRole(
+    kind: RoleKind,
+    prompt: string,
+    excerpts: string[],
+    signal: AbortSignal,
+  ): Promise<string> {
+    signal.throwIfAborted()
     const role = resolveRole(kind)
     const resolvedModel = modelFor(role)
     if (!resolvedModel) {
@@ -353,14 +403,18 @@ export function usePipeline(options: UsePipelineOptions) {
         status.value = 'Вход в Polza.ai…'
         await authorize()
       }
+      signal.throwIfAborted()
       status.value = `Модель: ${resolvedModel}`
       const request = new AbortController()
+      signal.addEventListener('abort', () => request.abort(), { once: true })
       const text = await withTimeout(
         sendPolza(role, [], prompt, [], excerpts, request.signal),
         ROLE_CALL_TIMEOUT_MS,
-        `Превышено время ожидания ответа от ${role.name} (${resolvedModel}).`,
+        `Превышено время ожидания ответа: роль «${role.name}» (${resolvedModel}).`,
         () => request.abort(),
       )
+      // Ответ после «Стоп» не должен менять этап и вердикты: запуск уже отменён.
+      signal.throwIfAborted()
       console.info('[DevMeAi Pipeline] Role replied', {
         role: role.name,
         chars: text.length,
@@ -378,13 +432,15 @@ export function usePipeline(options: UsePipelineOptions) {
       }
     }
 
+    signal.throwIfAborted()
     status.value = `Модель: ${resolvedModel}`
-    // Puter SDK не умеет отменять запрос: по таймауту ответ только отбрасывается.
+    // Puter SDK не умеет отменять запрос: по таймауту и по «Стоп» ответ только отбрасывается.
     const text = await withTimeout(
       sendChat(puterClient, role, [], prompt, [], excerpts),
       ROLE_CALL_TIMEOUT_MS,
-      `Превышено время ожидания ответа от ${role.name} (${resolvedModel}).`,
+      `Превышено время ожидания ответа: роль «${role.name}» (${resolvedModel}).`,
     )
+    signal.throwIfAborted()
     console.info('[DevMeAi Pipeline] Role replied', {
       role: role.name,
       chars: text.length,
@@ -408,6 +464,7 @@ export function usePipeline(options: UsePipelineOptions) {
     tasks.value = []
     qaChecks.value = []
     changes.value = []
+    sentFiles.value = []
     reviewVerdict.value = undefined
     qaVerdict.value = undefined
     reviewCycle.value = 0
@@ -429,9 +486,11 @@ export function usePipeline(options: UsePipelineOptions) {
     stage.value = 'planning'
 
     try {
-      const { buildArchitectPrompt } = await loadPrompts()
-      const excerpts = await findRagExcerpts(query)
-      const answer = await callRole('Архитектор', buildArchitectPrompt(query), excerpts)
+      const answer = await cancellable(async (signal) => {
+        const { buildArchitectPrompt } = await loadPrompts()
+        const excerpts = await findRagExcerpts(query)
+        return callRole('Архитектор', buildArchitectPrompt(query), excerpts, signal)
+      })
       const plan = parseArchitectPlan(answer)
       requirements.value = plan.requirements
       tasks.value = plan.tasks
@@ -439,8 +498,7 @@ export function usePipeline(options: UsePipelineOptions) {
       commitMessage.value = `feat: ${plan.tasks[0]?.title || query.slice(0, 60)}`
       stage.value = 'plan_review'
     } catch (err) {
-      reportError('pipeline', err)
-      error.value = explainError(err)
+      fail(err)
       stage.value = 'idle'
     } finally {
       busy.value = false
@@ -466,7 +524,11 @@ export function usePipeline(options: UsePipelineOptions) {
     return dir ? { rootNames, read: (path) => readFromDirectory(dir, path) } : null
   }
 
-  async function runDeveloper(excerpts: string[], feedback?: string[]): Promise<FileChange[]> {
+  async function runDeveloper(
+    excerpts: string[],
+    signal: AbortSignal,
+    feedback?: string[],
+  ): Promise<FileChange[]> {
     const { buildDeveloperPrompt } = await loadPrompts()
     const access = workspaceAccess(await refreshBridge())
     const prompt = buildDeveloperPrompt(activeTasks.value, requirements.value, feedback)
@@ -482,13 +544,21 @@ export function usePipeline(options: UsePipelineOptions) {
     }
 
     const ask = async () => {
+      signal.throwIfAborted()
       // обрывки индекса уже приложенных файлов только путают: пробелы в них схлопнуты
       const fragments = excerpts.filter((excerpt) => {
         const path = excerpt.split('\n')[0]!
         return ![...sources.keys()].some((file) => path === file || path.endsWith(`/${file}`))
       })
-      const answer = await callRole('Разработчик', prompt, [...sourceExcerpts(sources), ...fragments])
-      return parseDeveloperOutput(answer, activeTasks.value[0]?.id)
+      sentFiles.value = [...sources.keys()]
+      const answer = await callRole('Разработчик', prompt, [...sourceExcerpts(sources), ...fragments], signal)
+      const changes = parseDeveloperOutput(answer, activeTasks.value[0]?.id)
+      if (!changes.length) {
+        throw new Error(
+          `Разработчик вернул ответ без изменений в нужном формате. Повторите запуск или смените модель. Начало ответа: ${answer.trim().slice(0, 200)}`,
+        )
+      }
+      return changes
     }
 
     const proposed = await ask()
@@ -499,70 +569,102 @@ export function usePipeline(options: UsePipelineOptions) {
     await loadSources(first.missing, access, sources)
     if (sources.size === known) return first.changes
 
+    signal.throwIfAborted()
     status.value = 'Разработчику досылаются полные файлы…'
     return (await resolveChanges(await ask(), access, sources)).changes
   }
 
-  async function approvePlanAndExecute() {
+  function approvePlanAndExecute() {
+    return develop()
+  }
+
+  /** Повторный запуск разработчика из приёмки: замечания проверяющих уходят ему заданием. */
+  async function rework() {
+    if (stage.value !== 'acceptance') return
+    const issues = [reviewVerdict.value, qaVerdict.value].flatMap((verdict) =>
+      !verdict || verdict.approved ? [] : verdict.issues.length ? verdict.issues : [verdict.summary],
+    )
+    await develop(issues)
+  }
+
+  async function develop(startFeedback?: string[]) {
     if (busy.value || !activeTasks.value.length) return
     busy.value = true
     error.value = ''
-    reviewCycle.value = 0
-    qaCycle.value = 0
 
     try {
-      // Вход спрашиваем до смены этапа: после отмены план остаётся на экране.
-      const { buildReviewerPrompt, buildQaPrompt, buildAcceptancePrompt } = await loadPrompts()
-      stage.value = 'developing'
-      const limits = options.cycleLimits()
-      const taskQuery = activeTasks.value
-        .map((t) => `${t.title} ${t.files.join(' ')}`)
-        .join('\n')
-      const requestedFiles = activeTasks.value.flatMap((t) => t.files)
-      const excerpts = await findRagExcerpts(taskQuery, requestedFiles)
-
-      let feedback: string[] | undefined
-      let done = false
-
-      while (!done) {
-        // Stage 03: Developer (fresh dialog with approved tasks + vector search excerpts)
+      const { buildAcceptancePrompt } = await cancellable(async (signal) => {
+        // Вход спрашиваем до смены этапа: после отмены план остаётся на экране.
+        const prompts = await loadPrompts()
+        const { buildReviewerPrompt, buildQaPrompt } = prompts
+        signal.throwIfAborted()
+        // Только после входа: при отмене прошлый результат остаётся на приёмке.
+        reviewCycle.value = 0
+        qaCycle.value = 0
+        changes.value = []
+        sentFiles.value = []
+        reviewVerdict.value = undefined as ReviewVerdict | undefined
+        qaVerdict.value = undefined as ReviewVerdict | undefined
         stage.value = 'developing'
-        changes.value = await runDeveloper(excerpts, feedback)
+        const raw = options.cycleLimits()
+        const limits = { review: cycleLimit(raw.review), testing: cycleLimit(raw.testing) }
+        const taskQuery = activeTasks.value
+          .map((t) => `${t.title} ${t.files.join(' ')}`)
+          .join('\n')
+        const requestedFiles = activeTasks.value.flatMap((t) => t.files)
+        const excerpts = await findRagExcerpts(taskQuery, requestedFiles)
+        signal.throwIfAborted()
 
-        // Stage 04: Code Review
-        stage.value = 'reviewing'
-        const reviewAnswer = await callRole(
-          'Ревьюер',
-          buildReviewerPrompt(activeTasks.value, changes.value),
-        )
-        reviewVerdict.value = parseVerdict(reviewAnswer)
+        let feedback = startFeedback?.length ? startFeedback : undefined
+        let done = false
 
-        if (!reviewVerdict.value.approved && reviewCycle.value < limits.review) {
-          reviewCycle.value++
-          feedback = reviewVerdict.value.issues.length
-            ? reviewVerdict.value.issues
-            : [reviewVerdict.value.summary]
-          continue
+        while (!done) {
+          // Stage 03: Developer (fresh dialog with approved tasks + vector search excerpts)
+          stage.value = 'developing'
+          const proposed = await runDeveloper(excerpts, signal, feedback)
+          signal.throwIfAborted()
+          changes.value = proposed
+
+          // Stage 04: Code Review
+          stage.value = 'reviewing'
+          const reviewAnswer = await callRole(
+            'Ревьюер',
+            buildReviewerPrompt(activeTasks.value, changes.value),
+            [],
+            signal,
+          )
+          reviewVerdict.value = parseVerdict(reviewAnswer)
+
+          if (!reviewVerdict.value.approved && reviewCycle.value < limits.review) {
+            reviewCycle.value++
+            feedback = reviewVerdict.value.issues.length
+              ? reviewVerdict.value.issues
+              : [reviewVerdict.value.summary]
+            continue
+          }
+
+          // Stage 05: QA Testing
+          stage.value = 'testing'
+          const qaAnswer = await callRole(
+            'Тестировщик',
+            buildQaPrompt(activeQaChecks.value, changes.value),
+            [],
+            signal,
+          )
+          qaVerdict.value = parseVerdict(qaAnswer)
+
+          if (!qaVerdict.value.approved && qaCycle.value < limits.testing) {
+            qaCycle.value++
+            feedback = qaVerdict.value.issues.length
+              ? qaVerdict.value.issues
+              : [qaVerdict.value.summary]
+            continue
+          }
+
+          done = true
         }
-
-        // Stage 05: QA Testing
-        stage.value = 'testing'
-        const qaAnswer = await callRole(
-          'Тестировщик',
-          buildQaPrompt(activeQaChecks.value, changes.value),
-        )
-        qaVerdict.value = parseVerdict(qaAnswer)
-
-        if (!qaVerdict.value.approved && qaCycle.value < limits.testing) {
-          qaCycle.value++
-          feedback = qaVerdict.value.issues.length
-            ? qaVerdict.value.issues
-            : [qaVerdict.value.summary]
-          continue
-        }
-
-        done = true
-      }
+        return prompts
+      })
 
       // Stage 06: Acceptance
       stage.value = 'acceptance'
@@ -576,9 +678,13 @@ export function usePipeline(options: UsePipelineOptions) {
       if (rejected.length) {
         error.value = `Лимит доработок исчерпан, а ${rejected.join(' и ')} не одобрили изменения. ИИ-приёмка и коммит пропущены — решите вручную.`
       } else if (options.acceptanceAI()) {
-        const pmAnswer = await callRole(
-          'Менеджер продукта',
-          buildAcceptancePrompt(requirements.value, activeTasks.value, changes.value, qaVerdict.value),
+        const pmAnswer = await cancellable((signal) =>
+          callRole(
+            'Менеджер продукта',
+            buildAcceptancePrompt(requirements.value, activeTasks.value, changes.value, qaVerdict.value),
+            [],
+            signal,
+          ),
         )
         const pmVerdict = parseVerdict(pmAnswer)
         if (pmVerdict.approved) {
@@ -588,13 +694,29 @@ export function usePipeline(options: UsePipelineOptions) {
         }
       }
     } catch (err) {
-      reportError('pipeline', err)
-      error.value = explainError(err)
+      fail(err)
+      // Иначе этап остался бы «в работе» без единой кнопки. План не меняется.
+      if (['developing', 'reviewing', 'testing'].includes(stage.value)) {
+        stage.value = 'plan_review'
+        error.value += ' План сохранён — разработчика можно запустить снова.'
+      }
     } finally {
       busy.value = false
       status.value = ''
     }
   }
+
+  function downloadAsPatch(msg: string): { mode: 'patch'; summary: string } {
+    downloadPatch(changes.value)
+    const paths = changes.value.filter((change) => change.diff.trim()).map((change) => change.path)
+    return {
+      mode: 'patch',
+      summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && ${commitCommand(msg, paths)}`,
+    }
+  }
+
+  /** Пара «папка bridge + подключённая папка», о расхождении которой уже предупредили. */
+  let confirmedFolders = ''
 
   async function commitAccepted() {
     // Повторное нажатие заменило бы результат с хешем коммита на «Нет новых изменений»
@@ -629,6 +751,14 @@ export function usePipeline(options: UsePipelineOptions) {
     ) {
       throw new Error('Патч собрать не из чего: не у всех файлов есть diff. Подключите папку проекта или bridge.')
     }
+    const folder = options.directory()?.name
+    const bridgeFolder = health.cwd?.split(/[\\/]/).filter(Boolean).at(-1)
+    if (health.online && folder && bridgeFolder && bridgeFolder !== folder && confirmedFolders !== `${health.cwd}\n${folder}`) {
+      confirmedFolders = `${health.cwd}\n${folder}`
+      throw new Error(
+        `Bridge запущен в папке «${bridgeFolder}», а подключена «${folder}»: коммит попадёт в «${bridgeFolder}». Если так и задумано, нажмите «Принять и закоммитить» ещё раз.`,
+      )
+    }
     const access = workspaceAccess(health)
     if (access) changes.value = await verifyTargets(changes.value, access)
 
@@ -636,38 +766,37 @@ export function usePipeline(options: UsePipelineOptions) {
       status.value = 'Выполняется локальный git commit через bridge…'
       const res = await commitViaBridge(msg, changes.value)
       commitResult.value = { mode: 'bridge', hash: res.hash, summary: res.summary }
+      options.onFilesWritten?.()
     } else {
       const dir = options.directory()
       if (dir) {
         status.value = 'Запись файлов через File System Access API…'
         const { written } = await applyChangesToDirectory(dir, changes.value)
         if (written.length > 0) {
+          options.onFilesWritten?.()
           commitResult.value = {
             mode: 'browser-fs',
-            summary: `Записано файлов в локальную папку: ${written.length}. Для git commit запустите локальный bridge (npm run bridge) или выполните git commit -am "${msg}".`,
+            summary: `Записано файлов в локальную папку: ${written.length}. Для git commit запустите локальный bridge (npm run bridge) или выполните ${commitCommand(msg, written)}`,
           }
         } else {
-          downloadPatch(changes.value)
-          commitResult.value = {
-            mode: 'patch',
-            summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && git commit -am "${msg}".`,
-          }
+          commitResult.value = downloadAsPatch(msg)
         }
       } else {
-        downloadPatch(changes.value)
-        commitResult.value = {
-          mode: 'patch',
-          summary: `Скачан патч devmeai-changes.patch. Примените локально: git apply devmeai-changes.patch && git commit -am "${msg}".`,
-        }
+        commitResult.value = downloadAsPatch(msg)
       }
     }
 
     // Stage 07: DevOps Release Plan
     stage.value = 'releasing'
-    const devOpsAnswer = await callRole(
-      'DevOps-инженер',
-      buildDevOpsPrompt(activeTasks.value, changes.value, commitResult.value.summary),
-    )
+    let devOpsAnswer = ''
+    try {
+      const prompt = buildDevOpsPrompt(activeTasks.value, changes.value, commitResult.value.summary)
+      devOpsAnswer = await cancellable((signal) => callRole('DevOps-инженер', prompt, [], signal))
+    } catch (err) {
+      // Файлы уже записаны: без плана выпуска этап остался бы без кнопок.
+      fail(err)
+      error.value = `План выпуска не получен, показаны стандартные команды. ${error.value}`
+    }
     releasePlan.value = parseReleasePlan(devOpsAnswer)
     releaseLogs.value = []
     await refreshBridge()
@@ -719,13 +848,14 @@ export function usePipeline(options: UsePipelineOptions) {
     error.value = ''
 
     try {
-      const { buildMonitoringPrompt } = await loadPrompts()
-      const excerpts = await findRagExcerpts(logs)
-      const answer = await callRole('Инженер поддержки', buildMonitoringPrompt(logs), excerpts)
+      const answer = await cancellable(async (signal) => {
+        const { buildMonitoringPrompt } = await loadPrompts()
+        const excerpts = await findRagExcerpts(logs)
+        return callRole('Инженер поддержки', buildMonitoringPrompt(logs), excerpts, signal)
+      })
       monitoringReport.value = parseMonitoringReport(answer)
     } catch (err) {
-      reportError('pipeline', err)
-      error.value = explainError(err)
+      fail(err)
     } finally {
       busy.value = false
       status.value = ''
@@ -743,7 +873,10 @@ export function usePipeline(options: UsePipelineOptions) {
     busy,
     status,
     error,
+    stoppable,
+    stop,
     userPrompt,
+    sentFiles,
     requirements,
     tasks,
     qaChecks,
@@ -768,6 +901,7 @@ export function usePipeline(options: UsePipelineOptions) {
     importCheckpoint,
     startPlanning,
     approvePlanAndExecute,
+    rework,
     acceptAndCommit,
     executeDevOpsCommand,
     proceedToMonitoring,

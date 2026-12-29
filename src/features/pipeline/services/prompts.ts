@@ -9,9 +9,13 @@ import type {
 } from '../types.ts'
 import { reviewBody } from './diff.ts'
 
+// Инструкции ролей задают свой «Strict Output Format», а конвейер разбирает только JSON.
+const JSON_ONLY = 'Формат ниже заменяет любой «Strict Output Format» из инструкций роли: без разделов и пояснений.'
+
 export function buildArchitectPrompt(userPrompt: string): string {
   return [
     `Задача пользователя:\n${userPrompt}`,
+    JSON_ONLY,
     'Верни СТРОГО один JSON-блок в формате ```json ... ``` без лишнего текста:',
     `{
   "requirements": ["Проверяемое требование 1", "Требование 2"],
@@ -49,6 +53,7 @@ export function buildDeveloperPrompt(
   parts.push(
     'Ровно одна запись на файл: content содержит полный файл со всеми правками по всем задачам. ' +
       'Существующий файл меняй, только опираясь на его полное содержимое из приложений; не сокращай и не выдумывай остальной код.',
+    JSON_ONLY,
     'Верни СТРОГО один JSON-блок ```json ... ```:',
     `{
   "changes": [
@@ -71,6 +76,7 @@ export function buildReviewerPrompt(tasks: PlannedTask[], changes: FileChange[])
     'Проведи код-ревью изменений разработчика на ошибки, безопасность и соответствие задачам.',
     'Задачи:\n' + tasks.map((t) => `- [${t.id}] ${t.title}: ${t.description}`).join('\n'),
     'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${reviewBody(c)}`).join('\n\n'),
+    JSON_ONLY,
     'Верни СТРОГО JSON ```json ... ```:\n{ "approved": true, "summary": "Краткий итог", "issues": ["Блокирующее замечание, если approved=false"] }',
   ].join('\n\n')
 }
@@ -80,6 +86,7 @@ export function buildQaPrompt(qaChecks: QaCheck[], changes: FileChange[]): strin
     'Проверь изменения по утверждённому списку проверок QA.',
     'Проверки QA:\n' + qaChecks.map((q) => `- [${q.id}] ${q.title}: ${q.criteria}`).join('\n'),
     'Изменения:\n' + changes.map((c) => `### ${c.path} (${c.summary})\n${reviewBody(c)}`).join('\n\n'),
+    JSON_ONLY,
     'Верни СТРОГО JSON ```json ... ```:\n{ "approved": true, "summary": "Отчёт QA", "issues": ["Найденный дефект, если approved=false"] }',
   ].join('\n\n')
 }
@@ -96,6 +103,7 @@ export function buildAcceptancePrompt(
     'Задачи:\n' + tasks.map((t) => `- [${t.id}] ${t.title}`).join('\n'),
     'Изменения:\n' + changes.map((c) => `- ${c.path}: ${c.summary}`).join('\n'),
     qaVerdict ? `Отчёт QA: ${qaVerdict.summary}` : '',
+    JSON_ONLY,
     'Верни СТРОГО JSON ```json ... ```:\n{ "approved": true, "summary": "Решение о приёмке", "issues": [] }',
   ]
     .filter(Boolean)
@@ -112,6 +120,7 @@ export function buildDevOpsPrompt(
     `Коммит: ${commitSummary}`,
     'Выполненные задачи:\n' + tasks.map((t) => `- ${t.title}`).join('\n'),
     'Затронутые файлы:\n' + changes.map((c) => `- ${c.path}`).join('\n'),
+    JSON_ONLY,
     'Верни СТРОГО JSON ```json ... ``` со списком безопасных локальных команд (например npm test, npm run build, git status):',
     `{
   "summary": "Описание шагов релиза",
@@ -125,6 +134,7 @@ export function buildMonitoringPrompt(logsText: string): string {
   return [
     'Проанализируй логи / сообщение об ошибке с учётом приложенных фрагментов кода репозитория (RAG).',
     `Логи / проблема:\n${logsText}`,
+    JSON_ONLY,
     'Верни СТРОГО JSON ```json ... ```:',
     `{
   "severity": "P2 · High",

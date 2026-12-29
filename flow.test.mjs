@@ -19,7 +19,7 @@ const stubs = {
     export const connected = () => true
     export const authorize = async () => {}
     export const sendPolza = async (role, history, prompt, files, excerpts, signal) => {
-      s.calls.push({ kind: role.kind, excerpts, signal })
+      s.calls.push({ kind: role.kind, prompt, excerpts, signal })
       return s.reply(role.kind)
     }`,
   puter: `export const modelFor = () => 'm'
@@ -61,7 +61,7 @@ const UPDATED = ORIGINAL.replace('a = 1', 'a = 2')
 const approve = '{"approved":true,"summary":"ok","issues":[]}'
 const developer = (path, content) => JSON.stringify({ changes: [{ path, content, diff: '+invented', summary: 's' }] })
 
-function pipeline({ developerReply, verdict = approve, files = ['proj/src/a.ts'] }) {
+function pipeline({ developerReply, verdict = approve, files = ['proj/src/a.ts'], limits = { review: 1, testing: 1 }, directory, onFilesWritten }) {
   Object.assign(state, {
     files: new Map([['src/a.ts', ORIGINAL], ['src/b.ts', 'b\n']]),
     commits: [],
@@ -78,9 +78,10 @@ function pipeline({ developerReply, verdict = approve, files = ['proj/src/a.ts']
   const run = usePipeline({
     roles: () => roles,
     entries: () => [],
-    directory: () => undefined,
+    directory: () => directory,
+    onFilesWritten,
     acceptanceAI: () => true,
-    cycleLimits: () => ({ review: 1, testing: 1 }),
+    cycleLimits: () => limits,
   })
   run.tasks.value = [{ id: 'T1', title: 't', description: 'd', files, approved: true, enabled: true, selected: true }]
   return run
@@ -162,4 +163,104 @@ test('a timed out model request is aborted', async (t) => {
 
   assert.equal(state.calls[0].signal.aborted, true)
   assert.match(run.error.value, /Превышено время/)
+})
+
+test('a bridge in another folder needs a second confirmation before committing', async () => {
+  let written = 0
+  const run = pipeline({ directory: { name: 'other-project' }, onFilesWritten: () => written++ })
+  run.changes.value = [{ path: 'new.js', content: 'x', diff: '+x' }]
+
+  await run.acceptAndCommit()
+  assert.match(run.error.value, /папке «proj», а подключена «other-project»/)
+  assert.deepEqual([state.commits.length, written], [0, 0])
+
+  await run.acceptAndCommit()
+  assert.deepEqual([state.commits.length, written], [1, 1])
+})
+
+const untilCalled = async () => {
+  while (!state.calls.length) await new Promise((next) => setImmediate(next))
+}
+
+test('stop cancels the request and brings back the plan', async () => {
+  const run = pipeline({})
+  state.reply = () => new Promise(() => {})
+  const done = run.approvePlanAndExecute()
+  await untilCalled()
+  assert.equal(run.stoppable.value, true)
+  run.stop()
+  await done
+
+  assert.equal(state.calls[0].signal.aborted, true)
+  assert.equal(run.stage.value, 'plan_review')
+  assert.equal(run.busy.value, false)
+  assert.equal(run.stoppable.value, false)
+  assert.match(run.error.value, /Остановлено/)
+})
+
+test('a reply that arrives after stop changes nothing', async () => {
+  const run = pipeline({})
+  const reply = state.reply
+  let answer
+  state.reply = (kind) =>
+    kind === 'Ревьюер' ? new Promise((resolve) => (answer = resolve)) : reply(kind)
+  const done = run.approvePlanAndExecute()
+  while (!answer) await new Promise((next) => setImmediate(next))
+  run.stop()
+  await done
+
+  answer('{"approved":false,"summary":"no","issues":["x"]}')
+  await new Promise((next) => setTimeout(next, 20))
+
+  assert.equal(run.stage.value, 'plan_review')
+  assert.equal(run.reviewVerdict.value, undefined)
+  assert.equal(state.calls.length, 2)
+})
+
+test('a failed role does not leave the stage stuck', async () => {
+  const run = pipeline({})
+  state.reply = (kind) => {
+    if (kind === 'Ревьюер') throw new Error('сбой модели')
+    return developer('proj/src/a.ts', UPDATED)
+  }
+  await run.approvePlanAndExecute()
+
+  assert.equal(run.stage.value, 'plan_review')
+  assert.equal(run.busy.value, false)
+  assert.equal(state.commits.length, 0)
+})
+
+test('a huge number of review cycles is capped', async () => {
+  const run = pipeline({ verdict: '{"approved":false,"summary":"нет","issues":["x"]}', limits: { review: 1e9, testing: 0 } })
+  await run.approvePlanAndExecute()
+
+  assert.equal(state.calls.filter((call) => call.kind === 'Ревьюер').length, 11)
+})
+
+test('a failed release plan falls back to the default commands', async () => {
+  const run = pipeline({})
+  const reply = state.reply
+  state.reply = (kind) => {
+    if (kind === 'DevOps-инженер') throw new Error('сбой модели')
+    return reply(kind)
+  }
+  await run.approvePlanAndExecute()
+
+  assert.equal(state.commits.length, 1)
+  assert.equal(run.stage.value, 'releasing')
+  assert.deepEqual(run.releasePlan.value.commands, ['npm test', 'npm run build'])
+  assert.match(run.error.value, /стандартные команды/)
+})
+
+test('rework after a rejected acceptance sends the remarks to the developer', async () => {
+  const run = pipeline({ verdict: '{"approved":false,"summary":"нет","issues":["исправь имя"]}', limits: { review: 0, testing: 0 } })
+  await run.approvePlanAndExecute()
+  assert.equal(run.stage.value, 'acceptance')
+  assert.equal(state.commits.length, 0)
+
+  state.calls.length = 0
+  await run.rework()
+
+  assert.equal(state.calls[0].kind, 'Разработчик')
+  assert.match(state.calls[0].prompt, /исправь имя/)
 })

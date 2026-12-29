@@ -2,6 +2,7 @@ import type { ChatMessage, Puter } from '@heyputer/puter.js'
 import type { ChatRole, Message } from '../../../types/index.ts'
 import { logAiError, logAiRequest, logAiResponse } from '../../../shared/lib/aiLogger.ts'
 import { isTextFile, readFileAsDataUrl } from '../../../shared/lib/file.ts'
+import { explainError } from '../../../shared/lib/error.ts'
 
 const MAX_HISTORY_MESSAGES = 12
 const REFERENCE_DATA_GUARD =
@@ -67,6 +68,15 @@ export function buildChat(
   ]
 }
 
+/** SDK Puter отвечает по-английски и часто не объектом Error. */
+export function puterError(error: unknown): Error {
+  const detail = explainError(error, '')
+  if (/[а-яё]/i.test(detail)) return new Error(detail)
+  return new Error(
+    `Puter не выполнил запрос. Проверьте вход, остаток квоты и доступ к модели.${detail ? ` Ответ Puter: ${detail}` : ''}`,
+  )
+}
+
 export async function sendChat(
   client: Puter,
   role: ChatRole,
@@ -107,7 +117,7 @@ export async function sendChat(
         context.push(`${file.name}\n${transcript.text}`)
       } catch (err) {
         logAiError(audioCtx, err)
-        throw err
+        throw puterError(err)
       }
     } else if (file.type.startsWith('image/')) {
       media.push({ image_url: { url: await readFileAsDataUrl(file) } })
@@ -135,6 +145,6 @@ export async function sendChat(
     return text
   } catch (err) {
     logAiError(logCtx, err)
-    throw err
+    throw puterError(err)
   }
 }

@@ -1,4 +1,6 @@
 import type { FileChange } from '../types.ts'
+import { isAutorunPath } from './autorun.mjs'
+import { fileFolderConflicts, hasUnsafeChars } from './pathRules.mjs'
 
 type PermissionCapableHandle = FileSystemDirectoryHandle & {
   queryPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
@@ -17,6 +19,7 @@ function sanitizeRelativePath(rawPath: string): string[] {
 
   if (
     !segments.length ||
+    hasUnsafeChars(rawPath) ||
     segments.some((segment) => segment === '.' || segment === '..' || GIT_DIR_NAME.test(segment))
   ) {
     throw new Error(`Недопустимый путь файла: ${rawPath}`)
@@ -54,23 +57,77 @@ export async function applyChangesToDirectory(
   }
 
   // Сначала проверяем все пути, чтобы плохой путь не оставил часть файлов записанной.
-  const targets = writableChanges.map((change) => sanitizeRelativePath(change.path))
+  const targets = writableChanges.map((change) => {
+    if (isAutorunPath(change.path)) throw new Error(`Файл из списка автозапуска не записывается: ${change.path}`)
+    return sanitizeRelativePath(change.path)
+  })
 
+  const conflict = fileFolderConflicts(targets.map((segments) => segments.join('/'))).values().next().value
+  if (conflict) throw new Error(`Путь одновременно используется как файл и как папка: ${conflict}`)
+
+  // Шаги отката: при сбое на середине проект не должен остаться наполовину изменённым.
+  const undo: Array<() => Promise<void>> = []
   const written: string[] = []
-  for (const [index, change] of writableChanges.entries()) {
-    const segments = targets[index]!
-    let dir = root
-    for (const folder of segments.slice(0, -1)) {
-      dir = await dir.getDirectoryHandle(folder, { create: true })
+  try {
+    for (const [index, change] of writableChanges.entries()) {
+      const segments = targets[index]!
+      let dir = root
+      for (const folder of segments.slice(0, -1)) {
+        const parent = dir
+        let next = await ifExists(() => parent.getDirectoryHandle(folder))
+        if (!next) {
+          next = await parent.getDirectoryHandle(folder, { create: true })
+          undo.push(() => parent.removeEntry(folder))
+        }
+        dir = next
+      }
+      const name = segments.at(-1)!
+      const folder = dir
+      const existing = await ifExists(() => folder.getFileHandle(name))
+      if (existing) {
+        const before = await (await existing.getFile()).arrayBuffer()
+        await writeFile(existing, change.content!)
+        undo.push(() => writeFile(existing, before))
+      } else {
+        const created = await folder.getFileHandle(name, { create: true })
+        undo.push(() => folder.removeEntry(name))
+        await writeFile(created, change.content!)
+      }
+      written.push(change.path)
     }
-    const fileHandle = await dir.getFileHandle(segments.at(-1)!, { create: true })
-    const writable = await fileHandle.createWritable()
-    await writable.write(change.content!)
-    await writable.close()
-    written.push(change.path)
+  } catch (err) {
+    let restored = true
+    for (const step of undo.reverse()) {
+      await step().catch(() => { restored = false })
+    }
+    const reason = err instanceof Error ? err.message : String(err)
+    throw new Error(
+      `Не удалось записать файлы: ${reason}. ` +
+        (restored ? 'Проект возвращён в прежнее состояние.' : 'Вернуть все файлы не удалось — проверьте папку проекта.'),
+    )
   }
 
   return { written, skipped }
+}
+
+async function ifExists<T>(open: () => Promise<T>): Promise<T | null> {
+  try {
+    return await open()
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'NotFoundError') return null
+    throw err
+  }
+}
+
+async function writeFile(handle: FileSystemFileHandle, data: string | ArrayBuffer): Promise<void> {
+  const writable = await handle.createWritable()
+  try {
+    await writable.write(data)
+    await writable.close()
+  } catch (err) {
+    await writable.abort().catch(() => {})
+    throw err
+  }
 }
 
 /** null — файла нет; исключение — прочитать нельзя. */

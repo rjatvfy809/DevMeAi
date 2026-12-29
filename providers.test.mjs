@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { providers, ask, makeRequest } from './src/features/chat/services/providers.ts'
-import { sendChat, channelFor, models, modelFor } from './src/features/chat/services/puter.ts'
+import { sendChat, channelFor, models, modelFor, puterError } from './src/features/chat/services/puter.ts'
 
 const input = {
   prompt: 'Запрос и документ',
@@ -83,4 +83,11 @@ test('same role uses independent history for each provider', () => {
   const alternate = { ...role, model: 'polza:openai/gpt-4.1-mini' }
   assert.notEqual(channelFor(role), channelFor(alternate))
   assert.equal(modelFor(alternate), 'polza:openai/gpt-4.1-mini')
+})
+
+test('Puter errors reach the user in Russian with the original detail', () => {
+  const english = puterError({ error: { message: 'Permission denied.' } })
+  assert.match(english.message, /^Puter не выполнил запрос\..*Ответ Puter: Permission denied\.$/)
+  assert.match(puterError(undefined).message, /^Puter не выполнил запрос/)
+  assert.equal(puterError(new Error('Модель не вернула текст ответа.')).message, 'Модель не вернула текст ответа.')
 })

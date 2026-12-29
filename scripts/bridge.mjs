@@ -4,6 +4,14 @@ import fs from 'node:fs/promises'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { AUTORUN_REASON, isAutorunPath } from '../src/features/pipeline/services/autorun.mjs'
+import {
+  fileFolderConflicts,
+  hasUnsafeChars,
+  PATH_CONFLICT_REASON,
+  printablePath,
+  UNSAFE_PATH_REASON,
+} from '../src/features/pipeline/services/pathRules.mjs'
 
 const execFileAsync = promisify(execFile)
 const PORT = Number(process.env.DEVMEAI_BRIDGE_PORT || 4177)
@@ -16,6 +24,7 @@ const COMMAND_TIMEOUT_MS = Number(process.env.DEVMEAI_COMMAND_TIMEOUT_MS) || 60_
 const KILL_GRACE_MS = 2_000
 const MAX_READ_BYTES = 1_000_000
 const MAX_READ_FILES = 50
+const MAX_BODY_CHARS = 10_000_000
 // Служебный каталог Git: запись в него даёт выполнение команд через config и hooks.
 const GIT_DIR_NAME = /^(\.git[. ]*|git~1)$/i
 const runningCommands = new Set()
@@ -51,19 +60,28 @@ function sendJson(res, status, payload, origin) {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = ''
+    let tooLarge = false
     req.setEncoding('utf8')
     req.on('data', (chunk) => {
+      // Остаток дочитываем и выбрасываем: при разрыве соединения клиент не увидел бы ответ.
+      if (tooLarge) return
       raw += chunk
-      if (raw.length > 10_000_000) {
-        reject(new Error('Payload too large'))
-        req.destroy()
+      if (raw.length > MAX_BODY_CHARS) {
+        tooLarge = true
+        raw = ''
       }
     })
     req.on('end', () => {
+      if (tooLarge) {
+        reject(new RequestError('Слишком большой запрос.', 413))
+        return
+      }
       try {
-        resolve(raw ? JSON.parse(raw) : {})
+        const body = raw ? JSON.parse(raw) : {}
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('not an object')
+        resolve(body)
       } catch {
-        reject(new Error('Invalid JSON'))
+        reject(new RequestError('Тело запроса — не JSON-объект.'))
       }
     })
     req.on('error', reject)
@@ -77,6 +95,9 @@ function isAuthorized(req) {
 }
 
 async function resolveInsideRoot(relativePath) {
+  if (hasUnsafeChars(String(relativePath))) {
+    throw new RequestError(`${printablePath(String(relativePath))}: ${UNSAFE_PATH_REASON}`)
+  }
   const cleaned = String(relativePath).replace(/\\/g, '/').replace(/^\/+/, '')
   const resolved = path.resolve(ROOT, cleaned)
   if (!resolved.startsWith(ROOT + path.sep)) {
@@ -91,6 +112,7 @@ async function resolveInsideRoot(relativePath) {
     current = path.join(current, segment)
     const stats = await fs.lstat(current).catch((error) => {
       if (error.code === 'ENOENT') return null
+      if (error.code === 'ENOTDIR') throw new RequestError(`Путь проходит через файл: ${relativePath}`)
       throw error
     })
     if (stats?.isSymbolicLink()) {
@@ -193,6 +215,104 @@ function runShellCommand(command) {
   })
 }
 
+// Два коммита сразу делили бы индекс git и могли получить чужой хеш.
+let commitQueue = Promise.resolve()
+function oneCommitAtATime(task) {
+  const run = commitQueue.then(task)
+  commitQueue = run.catch(() => {})
+  return run
+}
+
+const readIfExists = (file) =>
+  fs.readFile(file).catch((error) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+
+/** Возвращает файлы и созданные папки в состояние до записи. false — не всё получилось. */
+async function restoreFiles(targets, originals, createdDirs) {
+  let restored = true
+  for (const [index, target] of targets.entries()) {
+    try {
+      const current = await readIfExists(target)
+      const original = originals[index]
+      if (original === null) await fs.rm(target, { force: true })
+      else if (!current?.equals(original)) await fs.writeFile(target, original)
+    } catch {
+      restored = false
+    }
+  }
+  // Сначала самые глубокие: rmdir удаляет только пустые.
+  for (const dir of [...createdDirs].sort((a, b) => b.length - a.length)) {
+    await fs.rmdir(dir).catch(() => {})
+  }
+  return restored
+}
+
+async function commitTaskFiles(commitMessage, changes) {
+  const targets = await Promise.all(changes.map(change => resolveInsideRoot(change.path)))
+  const writtenFiles = targets.map(target => path.relative(ROOT, target))
+  const autorun = writtenFiles.find(isAutorunPath)
+  if (autorun) throw new RequestError(`${autorun}: ${AUTORUN_REASON}`)
+  const posixPaths = writtenFiles.map(file => file.split(path.sep).join('/'))
+  if (new Set(posixPaths.map(file => file.toLowerCase())).size !== posixPaths.length) {
+    throw new RequestError('Один файл передан несколько раз.')
+  }
+  const [conflict] = fileFolderConflicts(posixPaths)
+  if (conflict) throw new RequestError(`${conflict}: ${PATH_CONFLICT_REASON}`)
+
+  const git = (...args) => execFileAsync('git', ['--literal-pathspecs', ...args, '--', ...writtenFiles], { cwd: ROOT })
+  const before = await git('status', '--porcelain', '--ignored')
+  if (before.stdout.trim()) {
+    return {
+      status: 409,
+      payload: { ok: false, error: 'Файлы задачи содержат локальные изменения или исключены из Git. Проверьте git status --ignored.' },
+    }
+  }
+
+  // Всё, что может не получиться, выясняем до первой записи.
+  const originals = []
+  for (const [index, target] of targets.entries()) {
+    const stats = await fs.stat(target).catch(() => null)
+    if (stats && !stats.isFile()) throw new RequestError(`Это не файл: ${writtenFiles[index]}`)
+    originals.push(await readIfExists(target))
+  }
+
+  const createdDirs = new Set()
+  try {
+    for (const [index, target] of targets.entries()) {
+      for (let dir = path.dirname(target); dir !== ROOT; dir = path.dirname(dir)) {
+        if (!(await fs.stat(dir).catch(() => null))) createdDirs.add(dir)
+      }
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, changes[index].content, 'utf8')
+    }
+
+    await git('add')
+    const status = await git('status', '--porcelain')
+    if (!status.stdout.trim()) {
+      return { status: 200, payload: { ok: true, summary: 'Нет новых изменений для коммита в локальном git.' } }
+    }
+    await git('commit', '--only', '-m', commitMessage)
+  } catch (error) {
+    await git('reset', '-q').catch(() => {})
+    const restored = await restoreFiles(targets, originals, createdDirs)
+    const reason = String(error.stderr || '').trim() || error.message
+    throw new RequestError(
+      `Коммит не создан: ${reason}\n` +
+        (restored ? 'Файлы возвращены в прежнее состояние.' : 'Вернуть все файлы не удалось — проверьте git status.'),
+      500,
+    )
+  }
+
+  const { stdout } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT })
+  const hash = stdout.trim()
+  return {
+    status: 200,
+    payload: { ok: true, hash, summary: `Коммит ${hash} создан (записано файлов: ${writtenFiles.length}).` },
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin
   if (origin && !isAllowedOrigin(origin)) {
@@ -241,43 +361,8 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      const targets = await Promise.all(changes.map(change => resolveInsideRoot(change.path)))
-      const writtenFiles = targets.map(target => path.relative(ROOT, target))
-      const git = (...args) => execFileAsync('git', ['--literal-pathspecs', ...args, '--', ...writtenFiles], { cwd: ROOT })
-      const before = await git('status', '--porcelain', '--ignored')
-      if (before.stdout.trim()) {
-        sendJson(res, 409, { ok: false, error: 'Файлы задачи содержат локальные изменения или исключены из Git. Проверьте git status --ignored.' }, origin)
-        return
-      }
-      for (const [index, target] of targets.entries()) {
-        await fs.mkdir(path.dirname(target), { recursive: true })
-        await fs.writeFile(target, changes[index].content, 'utf8')
-      }
-
-      await git('add')
-      const status = await git('status', '--porcelain')
-      if (!status.stdout.trim()) {
-        sendJson(
-          res,
-          200,
-          { ok: true, summary: 'Нет новых изменений для коммита в локальном git.' },
-          origin,
-        )
-        return
-      }
-
-      await git('commit', '--only', '-m', commitMessage)
-      const { stdout: hash } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT })
-      sendJson(
-        res,
-        200,
-        {
-          ok: true,
-          hash: hash.trim(),
-          summary: `Коммит ${hash.trim()} создан${writtenFiles.length ? ` (записано файлов: ${writtenFiles.length})` : ''}.`,
-        },
-        origin,
-      )
+      const { status, payload } = await oneCommitAtATime(() => commitTaskFiles(commitMessage, changes))
+      sendJson(res, status, payload, origin)
       return
     }
 

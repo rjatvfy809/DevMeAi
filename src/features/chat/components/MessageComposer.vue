@@ -5,6 +5,8 @@ import type { AttachmentItem } from '@/types'
 
 const message = defineModel<string>({ required: true })
 
+import { MAX_MESSAGE_CHARS, isBlank } from '../data/limits'
+
 const props = defineProps<{
   attachments: AttachmentItem[]
   saving: boolean
@@ -56,10 +58,14 @@ defineExpose({ focusField })
       v-model="message"
       :readonly="saving"
       rows="3"
+      :maxlength="MAX_MESSAGE_CHARS"
       aria-label="Сообщение"
       placeholder="Опишите задачу…"
       @keydown.enter="$emit('submit', $event)"
     />
+    <small v-if="message.length >= MAX_MESSAGE_CHARS" role="status">
+      Предел — {{ MAX_MESSAGE_CHARS.toLocaleString('ru') }} символов: всё, что не поместилось, отрезано.
+    </small>
 
     <div
       v-for="({ file, url }, index) in attachments"
@@ -120,7 +126,7 @@ defineExpose({ focusField })
         type="button"
         class="send"
         aria-label="Отправить сообщение"
-        :disabled="saving || waiting || recording || (!message.trim() && !attachments.length)"
+        :disabled="saving || waiting || recording || (isBlank(message) && !attachments.length)"
         @click="$emit('submit')"
       >
         <ArrowUp />

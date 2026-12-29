@@ -25,8 +25,9 @@ function authHeaders(): Record<string, string> {
 
 export async function checkBridgeHealth(baseUrl = DEFAULT_BRIDGE_URL): Promise<BridgeHealth> {
   try {
+    const headers = authHeaders()
     const response = await fetch(`${baseUrl}/health`, {
-      headers: authHeaders(),
+      headers,
       signal: AbortSignal.timeout(2500),
     })
     if (!response.ok) return { online: false }
@@ -39,6 +40,7 @@ export async function checkBridgeHealth(baseUrl = DEFAULT_BRIDGE_URL): Promise<B
     return {
       online: Boolean(data.ok),
       authorized: data.authorized === true,
+      rejected: data.authorized !== true && 'X-DevMeAi-Token' in headers,
       cwd: data.cwd,
       branch: data.branch,
     }

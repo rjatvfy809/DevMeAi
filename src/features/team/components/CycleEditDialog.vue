@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 import type { TeamEdge, TeamNode } from '@/types'
+import { MAX_CYCLES } from '@/features/pipeline/types'
 
 const props = defineProps<{
   developers: TeamNode[]
@@ -22,7 +23,7 @@ const repeats = ref<number | string>(3)
 const existingReverse = computed(() =>
   props.findReverseEdge(checkerId.value, developerId.value),
 )
-const validCount = computed(() => Number.isSafeInteger(repeats.value) && Number(repeats.value) > 0)
+const validCount = computed(() => Number.isSafeInteger(repeats.value) && Number(repeats.value) > 0 && Number(repeats.value) <= MAX_CYCLES)
 
 watch(
   [developerId, checkerId],
@@ -102,6 +103,7 @@ defineExpose({ open, close })
           v-model.number="repeats"
           type="number"
           min="1"
+          :max="MAX_CYCLES"
           step="1"
           @keydown.enter="handleSave"
         />
@@ -111,7 +113,7 @@ defineExpose({ open, close })
         {{
           validCount
             ? `После первой проверки задача вернётся разработчику. Дополнительных проходов: ${repeats}.`
-            : 'Введите целое число больше нуля.'
+            : `Введите целое число от 1 до ${MAX_CYCLES}.`
         }}
       </small>
 

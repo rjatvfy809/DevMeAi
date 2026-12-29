@@ -78,9 +78,14 @@ export interface MonitoringReport {
 export interface BridgeHealth {
   online: boolean
   authorized?: boolean
+  /** Токен был отправлен, но bridge его не принял. */
+  rejected?: boolean
   cwd?: string
   branch?: string
 }
+
+/** Больше доработок подряд не помогают, а квота уходит. */
+export const MAX_CYCLES = 10
 
 export interface CycleLimits {
   review: number

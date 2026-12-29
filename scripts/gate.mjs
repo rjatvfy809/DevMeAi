@@ -1,8 +1,9 @@
-// Gives access to the protected files of the published site: a proof-of-work
-// "not a robot" check, then one request to Puter or Polza.ai with the visitor's
-// own token to make sure the sign-in is real. nginx asks /api/gate/check before
-// serving a protected file. Runs behind nginx on 127.0.0.1.
-// Tokens and client addresses are never stored or logged.
+// Gives access to the protected files of the published site after a
+// proof-of-work "not a robot" check. The sign-in to Puter or Polza.ai is checked
+// by the browser itself (a short request to a model), so sign-in tokens never
+// reach this server and it cannot tell whether the visitor is signed in.
+// nginx asks /api/gate/check before serving a protected file. Runs behind nginx
+// on 127.0.0.1. Client addresses are never stored or logged.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
@@ -12,20 +13,6 @@ const CHALLENGE_MS = 2 * 60_000
 const SESSION_MS = 12 * 60 * 60_000
 const MAX_BODY_BYTES = 8192
 const MAX_CHECKS_PER_MINUTE = 300
-const PROVIDER_TIMEOUT_MS = 10_000
-const TOKEN = /^[\x21-\x7e]{1,4096}$/
-
-/** A success answer alone is not enough: the body must be the user's own data. */
-const PROVIDERS = {
-  puter: {
-    url: 'https://api.puter.com/whoami',
-    signedIn: (body) => typeof body?.uuid === 'string' || typeof body?.username === 'string',
-  },
-  polza: {
-    url: 'https://polza.ai/api/v1/balance',
-    signedIn: (body) => body?.amount !== undefined,
-  },
-}
 
 export function leadingZeroBits(bytes) {
   let bits = 0
@@ -42,7 +29,6 @@ export function leadingZeroBits(bytes) {
 export function createGate({
   secret = randomBytes(32),
   bits = 16,
-  fetcher = fetch,
   now = Date.now,
 } = {}) {
   const used = new Map()
@@ -83,22 +69,6 @@ export function createGate({
     return true
   }
 
-  async function verify(provider, token) {
-    const { url, signedIn } = PROVIDERS[provider]
-    try {
-      const response = await fetcher(url, {
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      })
-      if (response.status === 401 || response.status === 403) return 403
-      if (!response.ok) return 502
-      return signedIn(await response.json()) ? 204 : 403
-    } catch {
-      return 502
-    }
-  }
-
   function readBody(req) {
     return new Promise((resolve) => {
       const chunks = []
@@ -125,15 +95,8 @@ export function createGate({
     } catch {
       return 400
     }
-    const { challenge, nonce, provider, token } = data ?? {}
-    const valid =
-      typeof challenge === 'string' &&
-      Number.isSafeInteger(nonce) &&
-      typeof provider === 'string' &&
-      Object.hasOwn(PROVIDERS, provider) &&
-      typeof token === 'string' &&
-      TOKEN.test(token)
-    if (!valid) return 400
+    const { challenge, nonce } = data ?? {}
+    if (typeof challenge !== 'string' || !Number.isSafeInteger(nonce)) return 400
     if (!spend(challenge, nonce)) return 403
 
     const current = Math.floor(now() / 60_000)
@@ -141,9 +104,7 @@ export function createGate({
       minute = current
       checks = 0
     }
-    if (++checks > MAX_CHECKS_PER_MINUTE) return 429
-
-    return verify(provider, token)
+    return ++checks > MAX_CHECKS_PER_MINUTE ? 429 : 204
   }
 
   const server = createServer(async (req, res) => {

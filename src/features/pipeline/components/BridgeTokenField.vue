@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { setBridgeToken } from '../services/bridgeClient'
 
-defineProps<{ busy: boolean }>()
+defineProps<{ busy: boolean; rejected?: boolean }>()
 const emit = defineEmits<{ saved: [] }>()
 const token = ref('')
 
@@ -27,6 +27,9 @@ function save() {
       />
     </label>
     <button type="button" :disabled="busy || !token.trim()" @click="save">Подключить</button>
+    <p v-if="rejected" role="alert">
+      Токен не подошёл. Скопируйте строку Token заново: после перезапуска bridge она меняется.
+    </p>
   </div>
 </template>
 
@@ -43,6 +46,12 @@ function save() {
   gap: 6px;
   flex: 1;
   min-width: 220px;
+  font-size: 13px;
+}
+
+.bridge-token p {
+  flex-basis: 100%;
+  margin: 0;
   font-size: 13px;
 }
 

@@ -6,7 +6,7 @@ export interface ToastItem {
   message: string
 }
 
-const DEFAULT_DURATION_MS = 20 * 60 * 1_000
+const DEFAULT_DURATION_MS = 60_000
 const toasts = ref<ToastItem[]>([])
 let nextId = 1
 

@@ -98,3 +98,26 @@ test('checkpoint serialization, parsing and interrupted stage recovery', () => {
   assert.equal(acceptanceRestored.interruptedStage, undefined)
   assert.equal(parseSnapshot('not json'), null)
 })
+
+test('a damaged checkpoint keeps only whole records', () => {
+  const task = { id: 'T1', title: 't', description: 'd', files: ['a.ts', 7], selected: true }
+  const restored = parseSnapshot(JSON.stringify({
+    version: 1,
+    stage: 'acceptance',
+    requirements: [null, 5, { id: 'R1', text: 'ok' }],
+    tasks: [null, 'x', task],
+    changes: [{ path: 'a.ts' }, null],
+    reviewVerdict: 'да',
+    releasePlan: { summary: 's', rollback: 'r', commands: 'rm' },
+  }))
+
+  assert.deepEqual(restored.requirements.map((item) => item.id), ['R1'])
+  assert.deepEqual(restored.tasks.map((item) => item.files), [['a.ts']])
+  assert.deepEqual(restored.changes, [])
+  assert.equal(restored.reviewVerdict, undefined)
+  assert.deepEqual(restored.releasePlan.commands, [])
+})
+
+test('a checkpoint with an unknown stage is ignored', () => {
+  assert.equal(parseSnapshot('{"version":1,"stage":"done"}'), null)
+})

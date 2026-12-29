@@ -31,6 +31,11 @@ const {
   selectDirectory,
   startIndex,
 } = useRepositoryIndex()
+
+/** После записи файлов индекс устарел; без индекса заново его не строим. */
+function refreshIndex() {
+  if (entries.value.length) void startIndex()
+}
 </script>
 
 <template>
@@ -85,6 +90,7 @@ const {
           :acceptance-a-i="teamRef?.acceptanceAI ?? false"
           :cycle-limits="teamRef?.cycleLimits ?? { review: 3, testing: 3 }"
           @configure="teamRef?.editRole($event)"
+          @files-written="refreshIndex"
         />
       </ErrorBoundary>
     </div>

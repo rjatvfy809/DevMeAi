@@ -178,7 +178,9 @@ export async function sendPolza(
     const payload = await response.json().catch(() => null)
     if (!response.ok) {
       const err = new Error(
-        response.status === 402
+        response.status === 401
+          ? 'Polza.ai не приняла ключ. Войдите заново.'
+          : response.status === 402
           ? 'Недостаточно средств в Polza.ai.'
           : `Ошибка Polza.ai ${response.status}. Проверьте доступ к модели и формат вложений.`,
       )
@@ -195,4 +197,38 @@ export async function sendPolza(
     }
     throw err
   }
+}
+
+/** Дешёвые модели для проверки входа: вторая на случай, если первую убрали из каталога. */
+const PING_MODELS = ['openai/gpt-5.4-nano', 'google/gemini-3.1-flash-lite-preview']
+export const PING_PROMPT = 'Ответь одним словом: да'
+export const PING_TIMEOUT_MS = 20_000
+
+/** Короткий запрос к модели: ответ приходит только по действующему ключу с доступным балансом. */
+export async function pingPolza(): Promise<void> {
+  if (!apiKey) throw new Error('Требуется вход в Polza.ai.')
+  let status = 0
+  for (const model of PING_MODELS) {
+    const response = await fetch(`${POLZA_API_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: PING_PROMPT }], max_tokens: 16 }),
+      signal: AbortSignal.timeout(PING_TIMEOUT_MS),
+    }).catch(() => {
+      // Текст браузера («Failed to fetch») пользователю ничего не объясняет.
+      throw new Error('Нет ответа от Polza.ai. Проверьте соединение и повторите вход.')
+    })
+    status = response.status
+    if (status === 401) {
+      apiKey = ''
+      writeStoredKey('')
+      throw new Error('Polza.ai не приняла ключ. Войдите заново.')
+    }
+    if (status === 402) throw new Error('Недостаточно средств в Polza.ai.')
+    if (status === 429) break
+    const payload = response.ok ? await response.json().catch(() => null) : null
+    if (payload?.choices?.length) return
+  }
+  throw new Error(`Модель Polza.ai не ответила на проверку входа (код ${status}). Повторите позже.`)
 }

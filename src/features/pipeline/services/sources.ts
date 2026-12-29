@@ -1,6 +1,14 @@
 import type { FileChange } from '../types.ts'
 import { isIndexableFile } from '../../indexing/services/folder.ts'
+import { AUTORUN_REASON, isAutorunPath } from './autorun.mjs'
 import { createUnifiedDiff } from './diff.ts'
+import {
+  fileFolderConflicts,
+  hasUnsafeChars,
+  PATH_CONFLICT_REASON,
+  printablePath,
+  UNSAFE_PATH_REASON,
+} from './pathRules.mjs'
 
 export const MAX_SOURCE_CHARS = 200_000
 
@@ -18,7 +26,13 @@ const sendable = (path: string) =>
   !/\.pdf$/i.test(path) && isIndexableFile(path.split('/').at(-1)!)
 
 export function normalizePath(path: string): string {
-  return path.trim().replace(/\\/g, '/').replace(/^(\.?\/)+/, '')
+  // `a//b` и `a/./b` — тот же файл, что и `a/b`: иначе две правки затёрли бы друг друга.
+  return path
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment && segment !== '.')
+    .join('/')
 }
 
 /** Переводит путь из индекса или ответа модели в путь относительно корня проекта. */
@@ -45,7 +59,7 @@ export async function loadSources(
   for (const requested of paths) {
     try {
       const { path, content } = await locateFile(requested, workspace)
-      if (content === null || seen.has(path) || !sendable(path)) continue
+      if (content === null || seen.has(path) || !sendable(path) || isAutorunPath(path)) continue
       // U+FFFD — файл не в UTF-8: после перезаписи текст был бы испорчен
       if (content.includes('\uFFFD')) continue
       if (total + content.length > MAX_SOURCE_CHARS) continue
@@ -86,6 +100,10 @@ export async function resolveChanges(
   const missing: string[] = []
 
   for (const change of changes) {
+    if (hasUnsafeChars(change.path)) {
+      resolved.push(block({ ...change, path: printablePath(change.path), diff: '' }, UNSAFE_PATH_REASON))
+      continue
+    }
     if (change.content === undefined) {
       resolved.push(change)
       continue
@@ -98,6 +116,10 @@ export async function resolveChanges(
       } else if (seen.get(path) === current) {
         const content = matchLineEndings(change.content, current)
         resolved.push({ ...next, content, original: current, diff: createUnifiedDiff(path, current, content) })
+      } else if (isAutorunPath(path)) {
+        // Модель файла не видела и не увидит, но человеку нужен настоящий diff для ручной правки.
+        const content = matchLineEndings(change.content, current)
+        resolved.push({ ...next, content, diff: createUnifiedDiff(path, current, content) })
       } else {
         if (sendable(path)) missing.push(path)
         resolved.push(block(next, 'разработчик не получил полное содержимое существующего файла.'))
@@ -108,13 +130,17 @@ export async function resolveChanges(
   }
 
   const count = new Map<string, number>()
-  for (const { path } of resolved) count.set(path, (count.get(path) ?? 0) + 1)
+  for (const { path } of resolved) count.set(path.toLowerCase(), (count.get(path.toLowerCase()) ?? 0) + 1)
+  const conflicts = fileFolderConflicts(resolved.map(({ path }) => path))
   return {
-    changes: resolved.map((change) =>
-      change.content !== undefined && count.get(change.path)! > 1
+    changes: resolved.map((change) => {
+      if (isAutorunPath(change.path)) return block(change, AUTORUN_REASON)
+      if (change.content === undefined) return change
+      if (conflicts.has(change.path)) return block(change, PATH_CONFLICT_REASON)
+      return count.get(change.path.toLowerCase())! > 1
         ? block(change, 'несколько разных правок одного файла — они затёрли бы друг друга.')
-        : change,
-    ),
+        : change
+    }),
     missing,
   }
 }

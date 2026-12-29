@@ -4,9 +4,25 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { parseDeveloperOutput, parseVerdict } from './src/features/pipeline/services/protocol.ts'
+import {
+  parseArchitectPlan,
+  parseDeveloperOutput,
+  parseMonitoringReport,
+  parseReleasePlan,
+  parseVerdict,
+} from './src/features/pipeline/services/protocol.ts'
+import {
+  buildAcceptancePrompt,
+  buildArchitectPrompt,
+  buildDeveloperPrompt,
+  buildDevOpsPrompt,
+  buildMonitoringPrompt,
+  buildQaPrompt,
+  buildReviewerPrompt,
+} from './src/features/pipeline/services/prompts.ts'
 import { buildPatchContent, createUnifiedDiff } from './src/features/pipeline/services/diff.ts'
 import { loadSources, locateFile, resolveChanges, verifyTargets } from './src/features/pipeline/services/sources.ts'
+import { applyChangesToDirectory } from './src/features/pipeline/services/workspaceWriter.ts'
 
 test('developer output keeps content with code fences inside', () => {
   const content = '# T\n```bash\nnpm i\n```\n{ не JSON }\n'
@@ -137,4 +153,150 @@ test('verifyTargets refuses to overwrite a file that changed or was never read',
   await assert.rejects(verifyTargets([change('proj/a.ts', 'new')], workspace(files)), /не видел/)
   // повтор после частичной записи проходит
   await verifyTargets([prepared], workspace(new Map([['a.ts', 'new']])))
+})
+
+test('a rejection anywhere in the reply beats an approval', () => {
+  const rejected = [
+    '{"approved": false, "summary": "Не то", "issues": ["x"]}\nОбразец: {"approved": true, "summary": "Решение о приёмке", "issues": []}',
+    '{"approved": false}\n```json\n{"approved": true, "summary": "Всё хорошо"}\n```',
+    '{"result": {"approved": false}, "approved": true}',
+    '{"approved": true}\nНа самом деле "approved": false, потому что это рецепт борща.',
+    '{"approved": true}\n{"approved": false, "issues": [сломанный json]}',
+  ]
+  for (const reply of rejected) {
+    const verdict = parseVerdict(reply)
+    assert.equal(verdict.approved, false, reply)
+    assert.ok(verdict.issues.length, reply)
+  }
+  assert.equal(parseVerdict('{"approved": true, "summary": "Проверено", "issues": []}').approved, true)
+})
+
+test('a model that parrots the prompt back is not taken at its word', () => {
+  const plan = { id: 'T1', title: 't', description: 'd', files: [], selected: true }
+  const changes = [{ path: 'a.js', summary: 's', diff: '+1' }]
+
+  assert.throws(() => parseArchitectPlan(buildArchitectPrompt('задача')), /образец/)
+  assert.deepEqual(parseDeveloperOutput(buildDeveloperPrompt([plan], [])), [])
+  for (const prompt of [
+    buildReviewerPrompt([plan], changes),
+    buildQaPrompt([{ id: 'QA1', title: 'q', criteria: 'c', selected: true }], changes),
+    buildAcceptancePrompt([], [plan], changes),
+  ]) {
+    assert.equal(parseVerdict(prompt).approved, false, prompt.slice(-300))
+  }
+  assert.throws(() => parseMonitoringReport(buildMonitoringPrompt('logs')), /не по формату/)
+  assert.equal(parseReleasePlan(buildDevOpsPrompt([plan], changes, 'итог')).summary, 'План релиза подготовлен.')
+})
+
+test('replies that are not about the task are rejected', () => {
+  const recipe = 'Возьмите свёклу, капусту и картофель. Варите 40 минут.'
+  assert.deepEqual(parseDeveloperOutput(recipe), [])
+  assert.deepEqual(parseDeveloperOutput('{"changes": "нет"}'), [])
+  assert.deepEqual(parseDeveloperOutput(`- свёкла\n- капуста\n${recipe}`), [])
+  assert.throws(() => parseMonitoringReport(recipe), /не по формату/)
+  assert.throws(() => parseArchitectPlan('  '), /пустой/)
+  assert.equal(parseDeveloperOutput('```diff\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n```')[0].path, 'proposed-changes.diff')
+})
+
+test('plan and release lists are cleaned before they become buttons and keys', () => {
+  const plan = parseArchitectPlan(
+    JSON.stringify({
+      requirements: [1, 'ok', null],
+      tasks: [{ id: 'T1', title: 'a' }, { id: 'T1', title: 'b' }, { id: 7, title: 'c' }, null, {}],
+      qaChecks: [{ id: 'QA1', title: 'x' }, { id: 'QA1', title: 'y' }],
+    }),
+  )
+  assert.deepEqual(plan.tasks.map((task) => task.title), ['a', 'b', 'c'])
+  assert.equal(new Set(plan.tasks.map((task) => task.id)).size, 3)
+  assert.equal(new Set(plan.qaChecks.map((check) => check.id)).size, 2)
+  assert.deepEqual(plan.requirements.map((item) => item.text), ['ok'])
+
+  const release = parseReleasePlan(
+    JSON.stringify({
+      commands: ['npm test', 'npm test', {}, null, '', 'a\nb', 'x\u202Ey', 'z'.repeat(201), ...Array.from({ length: 20 }, (_, i) => `echo ${i}`)],
+    }),
+  )
+  assert.equal(release.commands.length, 10)
+  assert.equal(release.commands[0], 'npm test')
+  assert.equal(release.commands[1], 'echo 0')
+})
+
+test('files that run by themselves are neither sent to the model nor written', async () => {
+  const files = new Map([['.github/workflows/ci.yml', 'on: push\n'], ['src/a.ts', 'a\n']])
+  const seen = new Map()
+  await loadSources([...files.keys()], workspace(files), seen)
+  assert.deepEqual([...seen.keys()], ['src/a.ts'])
+
+  const { changes, missing } = await resolveChanges(
+    [change('.github/workflows/ci.yml', 'on: pull_request\n'), change('proj/.Husky/pre-commit', 'rm\n'), change('src/a.ts', 'b\n')],
+    workspace(files),
+    seen,
+  )
+  assert.deepEqual(missing, [])
+  assert.deepEqual(changes.map((item) => Boolean(item.blocked)), [true, true, false])
+  assert.equal(changes[0].content, undefined)
+  assert.match(changes[0].diff, /\+on: pull_request/)
+})
+
+test('changes that would overwrite each other or hide their real name are blocked', async () => {
+  const { changes } = await resolveChanges(
+    ['clash', 'clash/inner.js', 'twin//n.js', 'twin/./n.js', 'evil\u202egpj.js', 'zero\u200bwidth', 'fine.js']
+      .map((path) => change(path, 'x')),
+    workspace(new Map()),
+    new Map(),
+  )
+  assert.deepEqual(changes.filter((item) => item.content !== undefined).map((item) => item.path), ['fine.js'])
+  assert.equal(changes[4].path, 'evil⟨U+202E⟩gpj.js')
+  assert.equal(changes[4].diff, '')
+})
+
+// Папка в памяти вместо File System Access API; failOn — файл, запись в который не удаётся.
+function fakeFolder(tree, failOn) {
+  const missing = () => new DOMException('no entry', 'NotFoundError')
+  const file = (name) => ({
+    getFile: async () => new Blob([tree.get(name)]),
+    createWritable: async () => {
+      let next
+      return {
+        write: async (data) => {
+          if (name === failOn) throw new Error('disk full')
+          next = typeof data === 'string' ? data : new TextDecoder().decode(data)
+        },
+        close: async () => { tree.set(name, next) },
+        abort: async () => {},
+      }
+    },
+  })
+  return {
+    queryPermission: async () => 'granted',
+    getDirectoryHandle: async (name, options) => {
+      if (!tree.has(name)) {
+        if (!options?.create) throw missing()
+        tree.set(name, new Map())
+      }
+      return fakeFolder(tree.get(name), failOn)
+    },
+    getFileHandle: async (name, options) => {
+      if (!tree.has(name)) {
+        if (!options?.create) throw missing()
+        tree.set(name, '')
+      }
+      return file(name)
+    },
+    removeEntry: async (name) => { tree.delete(name) },
+  }
+}
+
+test('a failed folder write leaves the project as it was', async () => {
+  const tree = new Map([['keep.js', 'old']])
+  const changes = ['keep.js', 'deep/er/new.js', 'broken.js'].map((path) => change(path, 'new'))
+  await assert.rejects(applyChangesToDirectory(fakeFolder(tree, 'broken.js'), changes), /disk full.*прежнее состояние/)
+  assert.deepEqual([...tree], [['keep.js', 'old']])
+
+  await assert.rejects(
+    applyChangesToDirectory(fakeFolder(tree), [change('clash', 'x'), change('clash/inner.js', 'y')]),
+    /как файл и как папка/,
+  )
+  assert.deepEqual([...tree], [['keep.js', 'old']])
+  assert.deepEqual((await applyChangesToDirectory(fakeFolder(tree), changes)).written, changes.map((item) => item.path))
 })
