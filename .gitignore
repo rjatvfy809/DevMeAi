@@ -6,3 +6,20 @@ logs/
 *.log
 .idea/
 .DS_Store
+
+# Файлы ИИ-инструментов — только на диске, не в git
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+PROJECT_PROFILE.md
+.cursorrules
+.mcp.json
+.worktreeinclude
+.agent/
+.agents/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.mcp/
